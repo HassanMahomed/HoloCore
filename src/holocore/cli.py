@@ -117,6 +117,13 @@ def _format_status(value: dict) -> str:
     codex = value["integrations"]["codex"]
     model = value["local_model"]
     model_text = model["mode"] if not model.get("model") else f"{model['mode']} · {model['model']}"
+    secrets = value.get("stored_secrets")
+    secrets_text = "" if secrets is None else (
+        "\n\nStored secrets:  none found" if not secrets["total"] else
+        f"\n\nStored secrets:  {secrets['memories']} memories, {secrets['timeline_entries']} timeline entries and "
+        f"{secrets['chat_history_files']} chat history files contain something shaped like a credential.\n"
+        "                 Nothing was removed. Run `holocore --json doctor` for memory ids, then forget the ones you want gone."
+    )
     return f"""HoloCore {'is ready' if ready else 'needs attention'}.
 
 Project:         {value['world']}
@@ -129,7 +136,7 @@ AI connections
   Claude Code: {'connected' if claude['connected'] else claude['detail']} · capture {'on' if claude['capture'] else 'off'} · {claude['slash_commands']} slash commands · {claude['skills']} skills
   Codex:       {'connected' if codex['connected'] else codex['detail']} · capture {'on' if codex['capture'] else 'off'} · {codex['skills']} skills
 
-Run `holocore paths` for every location or `holocore connect` to repair AI connections."""
+Run `holocore paths` for every location or `holocore connect` to repair AI connections.""" + secrets_text
 
 
 def _open_folder(path: Path) -> None:
@@ -619,7 +626,8 @@ def main() -> int:
     if args.command == "setup": value = engine.setup(git=args.git, platforms=_selected_platforms(args.platform, args.yes or args.json), home=_selected_home(args.home))
     elif args.command == "init": value = engine.initialize(git=not args.no_git, platforms=_selected_platforms(args.platform, args.yes or args.json), home=_selected_home(args.home))
     elif args.command == "connect": value = engine.connect(platforms=_selected_platforms(args.platform, args.yes or args.json), home=_selected_home(args.home))
-    elif args.command in {"status", "doctor"}: value = engine.status()
+    elif args.command == "status": value = engine.status()
+    elif args.command == "doctor": value = {**engine.status(), "stored_secrets": engine.scan_secrets()}
     elif args.command == "search": value = [r.__dict__ for r in engine.search(args.query, args.world)]
     elif args.command in {"research", "architecture"}:
         from .guided_workflows import run_guided_workflow

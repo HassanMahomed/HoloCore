@@ -7,6 +7,29 @@ import re
 from typing import Iterable, Mapping
 
 
+REDACTED = "[REDACTED]"
+
+# Credential shapes removed before anything is stored. Each entry is (pattern, replacement);
+# replacements keep the surrounding words so the memory still reads sensibly.
+_DEFAULT_REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), REDACTED),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"), REDACTED),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}\b"), REDACTED),
+    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), REDACTED),
+    (re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b"), REDACTED),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), REDACTED),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), REDACTED),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), REDACTED),
+    (re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/-]{20,}=*", re.I), r"\1" + REDACTED),
+    # name = value, where the name says it is a credential and the value is one opaque token
+    # (not a function call, attribute access, or template expression).
+    (re.compile(
+        r"\b([\w-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[\w-]*\s*[:=]\s*[\"']?)"
+        r"(?!\[REDACTED\])[A-Za-z0-9_\-+/=]{8,}(?![\w(.{\[])", re.I), r"\1" + REDACTED),
+)
+
+
 @dataclass(frozen=True)
 class PrivacyPolicy:
     """Explicit local/provider policy for content sent to optional LLMs."""
@@ -14,6 +37,7 @@ class PrivacyPolicy:
     allow_remote: bool = False
     consent: bool = False
     redact_patterns: tuple[str, ...] = field(default_factory=tuple)
+    redact_defaults: bool = True
 
     @classmethod
     def from_config(cls, config: Mapping[str, object] | None = None) -> "PrivacyPolicy":
@@ -22,6 +46,7 @@ class PrivacyPolicy:
             allow_remote=bool(values.get("allow_remote", False)),
             consent=bool(values.get("consent", False)),
             redact_patterns=tuple(str(item) for item in values.get("redact_patterns", ()) if str(item)),
+            redact_defaults=bool(values.get("redact_defaults", True)),
         )
 
     @property
@@ -30,6 +55,9 @@ class PrivacyPolicy:
 
     def redact(self, text: str) -> str:
         result = text
+        if self.redact_defaults:
+            for compiled, replacement in _DEFAULT_REDACTIONS:
+                result = compiled.sub(replacement, result)
         for pattern in self.redact_patterns:
             result = re.sub(pattern, "[REDACTED]", result, flags=re.I)
         return result

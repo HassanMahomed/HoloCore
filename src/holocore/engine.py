@@ -13,6 +13,7 @@ from .layout import integration_status, world_paths
 from .llm import provider_from_config
 from .memory_pipeline import MemoryExtraction, MemoryRefinementPipeline
 from .models import Result
+from .policy import PrivacyPolicy
 from .router import Router
 
 
@@ -218,8 +219,34 @@ class HoloCoreEngine:
             shard = self.router.memories.ingest(content, world=self.router.world_id, sector=sector, source_ref=str(path))
             added += int(not shard.deduplicated); deduplicated += int(shard.deduplicated)
         return {"added": added, "deduplicated": deduplicated}
+    def _privacy(self) -> PrivacyPolicy:
+        return PrivacyPolicy.from_config((self.router.config.llm or {}).get("privacy"))
+
+    def scan_secrets(self) -> dict:
+        """Count stored items that still contain a credential shape. Reports only; removes nothing."""
+        policy, world = self._privacy(), self.router.world_id
+
+        def leaks(text: str) -> bool:
+            return policy.redact(text) != text
+
+        try:
+            memory_ids = [shard.id for shard in self.router.memories.shards(world=world) if leaks(shard.content)]
+            diary = sum(leaks(f"{entry.title}\n{entry.content}") for entry in self.router.memories.timeline(world=world, limit=100000))
+        except KeyError:  # This project has no Memories scope yet.
+            memory_ids, diary = [], 0
+        chats = 0
+        folder = self.router.config.raw_chats_path
+        for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+            try:
+                chats += leaks(path.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
+        return {"memories": len(memory_ids), "memory_ids": memory_ids[:20], "timeline_entries": diary,
+                "chat_history_files": chats, "total": len(memory_ids) + diary + chats}
+
     def remember(self, content: str, sector: str = "general", source: str = "") -> dict:
         self.router.ensure_memory_scope()
+        content = self._privacy().redact(content)
         # A memory's record is keyed by (source, chunk_index), so a fixed chunk_index made each new
         # detail from a source replace the last. Deriving it from the content keeps every detail and
         # the source unchanged, and the same detail from the same source is still a duplicate.
@@ -382,6 +409,8 @@ class HoloCoreEngine:
     def ingest_chat(self, messages: list[dict[str, str]], *, sector: str = "conversations", source: str = "chat", custom_instructions: str = "") -> dict:
         self.router.ensure_memory_scope()
         settings = self.router.config.llm or {}
+        # Redact before anything is written: the raw audit, memories, timeline and promoted note all derive from this.
+        messages = self._privacy().redact_messages(messages)
         result = MemoryRefinementPipeline(self.router.memories, self.router.config.raw_chats_path, provider_from_config(settings)).refine(messages, world=self.router.world_id, sector=sector, source_ref=source, instructions=custom_instructions or str(settings.get("custom_instructions", "")))
         promotion = self._promote_extraction(result.extraction, source)
         self._cache.clear(); return {"raw_chat": str(result.audit_path), "shard_ids": [item.id for item in result.shards], "extracted": result.extraction.__dict__, "archive_entry": promotion}
