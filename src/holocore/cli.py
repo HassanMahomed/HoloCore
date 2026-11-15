@@ -335,6 +335,8 @@ def main() -> int:
     sub.add_parser("activity-status", help="Show Agent Activity Ledger counts")
     capture_command = sub.add_parser("capture-hook", help=argparse.SUPPRESS); capture_command.add_argument("--client", choices=("claude", "codex", "cursor", "gemini", "opencode"), required=True)
     sub.add_parser("mcp", help=argparse.SUPPRESS)
+    eval_retrieval = sub.add_parser("eval-retrieval", help="Score search quality and speed against a fixed benchmark corpus")
+    eval_retrieval.add_argument("--corpus", default="tests/fixtures/retrieval", help="Folder holding corpus.json and golden.json")
     args = parser.parse_args()
     compatibility_commands = {
         "atlas-refresh": "code-map-refresh", "atlas-html": "code-map-html", "atlas-view": "code-map-view",
@@ -368,6 +370,14 @@ def main() -> int:
     if args.command == "mcp":
         from .mcp_server import main as mcp_main
         return mcp_main()
+    if args.command == "eval-retrieval":
+        from .retrieval_eval import format_report, run as run_eval
+        corpus = Path(args.corpus) if Path(args.corpus).is_absolute() else root / args.corpus
+        if not (corpus / "corpus.json").is_file():
+            parser.error(f"no benchmark corpus at {corpus}; pass --corpus <folder>")
+        value = run_eval(corpus)
+        print(json.dumps(value, indent=2, ensure_ascii=False) if args.json else format_report(value))
+        return 0
     if args.command == "models":
         from .local_models import LocalModelManager
         config = Config.load(root=root)

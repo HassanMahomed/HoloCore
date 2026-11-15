@@ -1,0 +1,32 @@
+{
+  "description": "Golden queries. A query counts as answered on a surface when any listed item is returned. Categories: keyword (exact terms), question (natural language with shared content words), inflection (different word forms), paraphrase (no shared content words), arabic.",
+  "queries": [
+    {"id": "q01", "category": "keyword", "query": "PostgreSQL MongoDB shipment store", "memories": ["m01"], "notes": ["wiki/database-choice.md"]},
+    {"id": "q02", "category": "keyword", "query": "Redis Streams RabbitMQ", "memories": ["m02"], "notes": ["wiki/queue-architecture.md"]},
+    {"id": "q03", "category": "keyword", "query": "ZXing barcode", "memories": ["m10"], "notes": []},
+    {"id": "q04", "category": "keyword", "query": "WeasyPrint label PDF", "memories": ["m12"], "notes": ["wiki/label-generation.md"]},
+    {"id": "q05", "category": "keyword", "query": "SameSite Secure cookie Safari", "memories": ["m25"], "notes": []},
+    {"id": "q06", "category": "keyword", "query": "2-opt nearest-neighbour", "memories": ["m20"], "notes": ["wiki/route-optimisation.md"]},
+    {"id": "q07", "category": "keyword", "query": "dead-letter exponential backoff", "memories": ["m08"], "notes": ["wiki/webhook-delivery.md"]},
+    {"id": "q08", "category": "question", "query": "what did we decide about the database for the shipment store?", "memories": ["m01"], "notes": ["wiki/database-choice.md"]},
+    {"id": "q09", "category": "question", "query": "which queue did we choose for background jobs and why not RabbitMQ?", "memories": ["m02"], "notes": ["wiki/queue-architecture.md"]},
+    {"id": "q10", "category": "question", "query": "why did the label worker run out of memory?", "memories": ["m21"], "notes": ["wiki/label-generation.md"]},
+    {"id": "q11", "category": "question", "query": "how do we deploy to production?", "memories": ["m06"], "notes": ["wiki/deployment-runbook.md"]},
+    {"id": "q12", "category": "question", "query": "what is the rate limit per API key?", "memories": ["m05"], "notes": ["wiki/rate-limiting.md"]},
+    {"id": "q13", "category": "question", "query": "why was the duplicate webhook sent?", "memories": ["m23"], "notes": ["wiki/webhook-delivery.md"]},
+    {"id": "q14", "category": "question", "query": "when does the nightly reconciliation job run?", "memories": ["m13"], "notes": []},
+    {"id": "q15", "category": "question", "query": "how are timestamps stored?", "memories": ["m09"], "notes": ["wiki/timezones.md"]},
+    {"id": "q16", "category": "question", "query": "which test is flaky?", "memories": ["m17"], "notes": ["wiki/testing-strategy.md"]},
+    {"id": "q17", "category": "question", "query": "how does authentication work with refresh tokens?", "memories": ["m03"], "notes": ["wiki/auth-flow.md"]},
+    {"id": "q18", "category": "paraphrase", "query": "where do we keep delivery records?", "memories": ["m01"], "notes": ["wiki/database-choice.md"]},
+    {"id": "q19", "category": "paraphrase", "query": "how do people sign in?", "memories": ["m03"], "notes": ["wiki/auth-flow.md"]},
+    {"id": "q20", "category": "paraphrase", "query": "what happens when a customer's callback endpoint is down?", "memories": ["m08"], "notes": ["wiki/webhook-delivery.md"]},
+    {"id": "q21", "category": "paraphrase", "query": "printing stickers for boxes", "memories": ["m12"], "notes": ["wiki/label-generation.md"]},
+    {"id": "q22", "category": "inflection", "query": "retrying webhooks", "memories": ["m08", "m23"], "notes": ["wiki/webhook-delivery.md"]},
+    {"id": "q23", "category": "inflection", "query": "courier account deletion", "memories": ["m14"], "notes": []},
+    {"id": "q24", "category": "inflection", "query": "caching geocoded addresses", "memories": ["m11"], "notes": []},
+    {"id": "q25", "category": "arabic", "query": "الواجهة العربية الافتراضية", "memories": ["m29"], "notes": ["wiki/localisation.md"]},
+    {"id": "q26", "category": "arabic", "query": "إشعارات تأخر الشحنة", "memories": ["m30"], "notes": []},
+    {"id": "q27", "category": "arabic", "query": "رسائل الأخطاء بالعربية", "memories": ["m31"], "notes": ["wiki/localisation.md"]}
+  ]
+}
