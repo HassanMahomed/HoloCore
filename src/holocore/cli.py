@@ -342,6 +342,11 @@ def main() -> int:
     sub.add_parser("activity-status", help="Show Agent Activity Ledger counts")
     capture_command = sub.add_parser("capture-hook", help=argparse.SUPPRESS); capture_command.add_argument("--client", choices=("claude", "codex", "cursor", "gemini", "opencode"), required=True)
     sub.add_parser("mcp", help=argparse.SUPPRESS)
+    downgrade = sub.add_parser("memory-downgrade", help="Make the Memories database readable by an older HoloCore before rolling back")
+    target = downgrade.add_mutually_exclusive_group(required=True)
+    target.add_argument("--to", type=int, dest="to_schema", help="Memories schema version to return to")
+    target.add_argument("--for-version", dest="for_version", help="HoloCore release you are rolling back to, e.g. 1.1.0")
+    downgrade.add_argument("--apply", action="store_true", help="Make the change; without it, only show what would change")
     sub.add_parser("memory-embed", help="Store embeddings for memories that do not have one yet (needs an embedding provider)")
     eval_retrieval = sub.add_parser("eval-retrieval", help="Score search quality and speed against a fixed benchmark corpus")
     eval_retrieval.add_argument("--corpus", default="tests/fixtures/retrieval", help="Folder holding corpus.json and golden.json")
@@ -378,6 +383,24 @@ def main() -> int:
     if args.command == "mcp":
         from .mcp_server import main as mcp_main
         return mcp_main()
+    if args.command == "memory-downgrade":
+        # Must not build the engine: opening the store would migrate the database straight back up.
+        from .memories import downgrade_database, schema_for_release
+        schema = args.to_schema if args.to_schema is not None else schema_for_release(args.for_version)
+        try:
+            value = downgrade_database(Config.load(root=root).memory_path, schema, apply=args.apply)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if args.json:
+            print(json.dumps(value, indent=2))
+        elif not value.get("removes") or value.get("reason"):
+            print(f"Nothing to change: {value.get('reason', 'already compatible')} (schema {value.get('from_version', '-')}).")
+        else:
+            verb = "Removed" if value["changed"] else "Would remove"
+            print(f"Memories schema {value['from_version']} -> {value['to_version']}. {verb} rebuildable search data only:")
+            print("\n".join(f"  - {item}" for item in value["removes"]))
+            print(f"Backup: {value['backup']}" if value["changed"] else "Run again with --apply to make the change. Memories themselves are not touched.")
+        return 0
     if args.command == "eval-retrieval":
         from .retrieval_eval import format_report, run as run_eval
         corpus = Path(args.corpus) if Path(args.corpus).is_absolute() else root / args.corpus

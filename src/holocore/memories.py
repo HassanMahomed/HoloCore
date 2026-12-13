@@ -138,6 +138,82 @@ _MIGRATIONS: dict[int, tuple[str, str]] = {
     ),
 }
 
+# How to undo each migration, so an older HoloCore can open the database again after a rollback.
+# Only migrations that add removable search data may be listed; versions 1-4 hold user records.
+_DOWNGRADES: dict[int, list[str]] = {
+    6: ["DROP TABLE IF EXISTS shard_vectors"],
+    5: [
+        "DROP TRIGGER IF EXISTS shards_fts_insert",
+        "DROP TRIGGER IF EXISTS shards_fts_delete",
+        "DROP TRIGGER IF EXISTS shards_fts_update",
+        "DROP TABLE IF EXISTS shards_fts",
+        "DROP TABLE IF EXISTS shard_index",
+    ],
+}
+LOWEST_DOWNGRADE_VERSION = min(_DOWNGRADES) - 1
+
+# The newest Memories schema each HoloCore release can open. Releases before 1.2 stop at 4.
+_RELEASE_SCHEMAS: tuple[tuple[tuple[int, int], int], ...] = (((1, 2), 6),)
+
+
+def schema_for_release(version: str) -> int:
+    """The Memories schema version that a given HoloCore release reads."""
+    numbers = tuple(int(part) for part in re.findall(r"\d+", str(version).split("-", 1)[0])[:2]) or (0, 0)
+    schema = LOWEST_DOWNGRADE_VERSION
+    for release, release_schema in _RELEASE_SCHEMAS:
+        if numbers >= release:
+            schema = release_schema
+    return min(schema, SCHEMA_VERSION)
+
+
+def downgrade_database(path: str | Path, to_version: int, *, apply: bool = False) -> dict[str, Any]:
+    """Return a Memories database to an older schema so an older HoloCore can open it.
+
+    Only rebuildable search data is removed; memories, sources and history are untouched and
+    the newer release rebuilds the indexes on its next start. A verified backup is taken first.
+    Without ``apply`` this only reports what would happen.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return {"database": str(path), "changed": False, "reason": "no Memories database"}
+    with closing(sqlite3.connect(path, timeout=30)) as db:
+        has_schema = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_info'").fetchone()
+        current = int(db.execute("SELECT version FROM schema_info").fetchone()[0]) if has_schema else 0
+        report: dict[str, Any] = {"database": str(path), "from_version": current, "to_version": to_version,
+                                  "removes": [f"migration {version}: {_MIGRATIONS[version][0]}"
+                                              for version in range(current, to_version, -1) if version in _DOWNGRADES],
+                                  "changed": False, "backup": None, "applied": apply}
+        if current <= to_version:
+            report["reason"] = "already readable by that version"
+            return report
+        if to_version < LOWEST_DOWNGRADE_VERSION or current > SCHEMA_VERSION:
+            raise ValueError(
+                f"cannot downgrade Memories from schema {current} to {to_version}; "
+                f"this HoloCore can downgrade schemas {SCHEMA_VERSION} to {LOWEST_DOWNGRADE_VERSION}"
+            )
+        if not apply:
+            return report
+        MemoryStore._assert_integrity(db, "before downgrade")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = path.with_name(f"{path.name}.pre-downgrade-v{current}-to-v{to_version}-{stamp}.bak")
+        with closing(sqlite3.connect(backup)) as target:
+            db.backup(target)
+            MemoryStore._assert_integrity(target, "in downgrade backup")
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            for version in range(current, to_version, -1):
+                for statement in _DOWNGRADES[version]:
+                    db.execute(statement)
+                db.execute("DELETE FROM schema_migrations WHERE version=?", (version,))
+            db.execute("UPDATE schema_info SET version=?", (to_version,))
+            MemoryStore._assert_integrity(db, "after downgrade")
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+    return {**report, "changed": True, "backup": str(backup)}
+
+
 _SHARED_ACTIVITY_TABLES = {
     "agent_runs", "activity_actions", "activity_items", "action_items", "agent_handoffs",
 }
@@ -331,7 +407,11 @@ class MemoryStore:
             from_version = int(row[0]) if row is not None else 0
             self.migration_report["from_version"] = from_version
             if from_version > SCHEMA_VERSION:
-                raise RuntimeError(f"unsupported Memories schema version: {from_version}")
+                raise RuntimeError(
+                    f"unsupported Memories schema version: {from_version}. A newer HoloCore upgraded this "
+                    f"database. To keep using this version, run the newer HoloCore once with "
+                    f"`holocore memory-downgrade --for-version <this version> --apply`."
+                )
             if from_version == SCHEMA_VERSION:
                 # Routine reads/capture must not scan the whole growing database or
                 # acquire a schema write lock. Explicit backups validate integrity.
