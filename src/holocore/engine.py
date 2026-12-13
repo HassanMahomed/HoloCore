@@ -175,12 +175,12 @@ class HoloCoreEngine:
         key = (query, world)
         if key in self._cache:
             return self._cache[key]
-        atlas_ready = False
+        atlas = None
         if not self._inbox_synced and self.router.config.home:
-            atlas_ready = bool(self.sync_inbox().get("atlas"))
-        if not atlas_ready:
-            self.ensure_atlas()
-        self._cache[key] = self.router.search(query, world)
+            atlas = self.sync_inbox().get("atlas")
+        atlas = atlas or self.ensure_atlas()
+        fresh = bool(atlas.get("fresh"))
+        self._cache[key] = self.router.search(query, world, atlas_status={"state": "fresh" if fresh else "stale", "fresh": fresh})
         return self._cache[key]
     def status(self) -> dict:
         required = tuple(
@@ -244,6 +244,18 @@ class HoloCoreEngine:
         return {"memories": len(memory_ids), "memory_ids": memory_ids[:20], "timeline_entries": diary,
                 "chat_history_files": chats, "total": len(memory_ids) + diary + chats}
 
+    def embed_memories(self, limit: int | None = None) -> dict:
+        """Store embeddings for memories that lack one. Does nothing without an embedding provider."""
+        retriever = self.router.retriever
+        if retriever.embedder is None:
+            return {"embedded": 0, "provider_configured": False}
+        try:
+            return {"embedded": retriever.embed_missing(world=self.router.world_id, limit=limit), "provider_configured": True, "model": retriever.model}
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+            # Saving a memory must not fail because the embedding provider is down; a later search or
+            # `holocore memory-embed` catches up.
+            return {"embedded": 0, "provider_configured": True, "model": retriever.model, "error": type(exc).__name__}
+
     def remember(self, content: str, sector: str = "general", source: str = "") -> dict:
         self.router.ensure_memory_scope()
         content = self._privacy().redact(content)
@@ -251,7 +263,7 @@ class HoloCoreEngine:
         # detail from a source replace the last. Deriving it from the content keeps every detail and
         # the source unchanged, and the same detail from the same source is still a duplicate.
         chunk = int(hashlib.sha256(content.encode("utf-8")).hexdigest()[:12], 16)
-        shard = self.router.memories.ingest(content, world=self.router.world_id, sector=sector, source_ref=source or "manual", chunk_index=chunk); self._cache.clear(); return {"id": shard.id, "created": shard.action == "inserted", "deduplicated": shard.action in {"deduplicated", "unchanged"}, "action": shard.action}
+        shard = self.router.memories.ingest(content, world=self.router.world_id, sector=sector, source_ref=source or "manual", chunk_index=chunk); self._cache.clear(); self.embed_memories(limit=64); return {"id": shard.id, "created": shard.action == "inserted", "deduplicated": shard.action in {"deduplicated", "unchanged"}, "action": shard.action}
     def _promote_extraction(self, extraction, source: str) -> dict:
         useful = bool(extraction.decisions or extraction.facts or len(extraction.summary.strip()) >= 40)
         if not useful:
@@ -413,4 +425,5 @@ class HoloCoreEngine:
         messages = self._privacy().redact_messages(messages)
         result = MemoryRefinementPipeline(self.router.memories, self.router.config.raw_chats_path, provider_from_config(settings)).refine(messages, world=self.router.world_id, sector=sector, source_ref=source, instructions=custom_instructions or str(settings.get("custom_instructions", "")))
         promotion = self._promote_extraction(result.extraction, source)
+        self.embed_memories(limit=256)
         self._cache.clear(); return {"raw_chat": str(result.audit_path), "shard_ids": [item.id for item in result.shards], "extracted": result.extraction.__dict__, "archive_entry": promotion}

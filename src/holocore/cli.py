@@ -342,6 +342,7 @@ def main() -> int:
     sub.add_parser("activity-status", help="Show Agent Activity Ledger counts")
     capture_command = sub.add_parser("capture-hook", help=argparse.SUPPRESS); capture_command.add_argument("--client", choices=("claude", "codex", "cursor", "gemini", "opencode"), required=True)
     sub.add_parser("mcp", help=argparse.SUPPRESS)
+    sub.add_parser("memory-embed", help="Store embeddings for memories that do not have one yet (needs an embedding provider)")
     eval_retrieval = sub.add_parser("eval-retrieval", help="Score search quality and speed against a fixed benchmark corpus")
     eval_retrieval.add_argument("--corpus", default="tests/fixtures/retrieval", help="Folder holding corpus.json and golden.json")
     args = parser.parse_args()
@@ -629,6 +630,7 @@ def main() -> int:
     elif args.command == "status": value = engine.status()
     elif args.command == "doctor": value = {**engine.status(), "stored_secrets": engine.scan_secrets()}
     elif args.command == "search": value = [r.__dict__ for r in engine.search(args.query, args.world)]
+    elif args.command == "memory-embed": value = engine.embed_memories()
     elif args.command in {"research", "architecture"}:
         from .guided_workflows import run_guided_workflow
         value = run_guided_workflow(root, kind=args.command, question=args.question, sector=args.sector)

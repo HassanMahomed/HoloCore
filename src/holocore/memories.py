@@ -6,15 +6,17 @@ import hashlib
 import json
 import re
 import sqlite3
+from array import array
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from .sqlite_connections import ThreadConnections
+from .text_search import FTS_TOKENIZER, match_expression
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 6
 MERGE_BATCH = 500  # Rows per commit when merging a legacy database.
 
 
@@ -96,6 +98,42 @@ _MIGRATIONS: dict[int, tuple[str, str]] = {
         """
         CREATE TABLE IF NOT EXISTS schema_migrations(
             version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+        """,
+    ),
+    5: (
+        "full-text memory search",
+        # A list, because trigger bodies contain semicolons. shard_index gives every memory a
+        # stable integer for the index; a text-keyed table's own row numbers can change.
+        [
+            "CREATE TABLE IF NOT EXISTS shard_index(doc_id INTEGER PRIMARY KEY, shard_id TEXT NOT NULL UNIQUE)",
+            f"CREATE VIRTUAL TABLE IF NOT EXISTS shards_fts USING fts5(content, tokenize='{FTS_TOKENIZER}')",
+            "INSERT OR IGNORE INTO shard_index(shard_id) SELECT id FROM shards",
+            "DELETE FROM shards_fts",
+            "INSERT INTO shards_fts(rowid, content) SELECT i.doc_id, s.content FROM shards s JOIN shard_index i ON i.shard_id=s.id",
+            """CREATE TRIGGER IF NOT EXISTS shards_fts_insert AFTER INSERT ON shards BEGIN
+                INSERT INTO shard_index(shard_id) VALUES (new.id);
+                INSERT INTO shards_fts(rowid, content)
+                    VALUES ((SELECT doc_id FROM shard_index WHERE shard_id=new.id), new.content);
+            END""",
+            """CREATE TRIGGER IF NOT EXISTS shards_fts_delete AFTER DELETE ON shards BEGIN
+                DELETE FROM shards_fts WHERE rowid=(SELECT doc_id FROM shard_index WHERE shard_id=old.id);
+                DELETE FROM shard_index WHERE shard_id=old.id;
+            END""",
+            """CREATE TRIGGER IF NOT EXISTS shards_fts_update AFTER UPDATE OF id, content ON shards BEGIN
+                DELETE FROM shards_fts WHERE rowid=(SELECT doc_id FROM shard_index WHERE shard_id=old.id);
+                UPDATE shard_index SET shard_id=new.id WHERE shard_id=old.id;
+                INSERT INTO shards_fts(rowid, content)
+                    VALUES ((SELECT doc_id FROM shard_index WHERE shard_id=new.id), new.content);
+            END""",
+        ],
+    ),
+    6: (
+        "stored memory embeddings",
+        """
+        CREATE TABLE IF NOT EXISTS shard_vectors(
+            shard_id TEXT NOT NULL REFERENCES shards(id) ON DELETE CASCADE,
+            model TEXT NOT NULL, vector BLOB NOT NULL,
+            PRIMARY KEY(shard_id, model));
         """,
     ),
 }
@@ -339,8 +377,8 @@ class MemoryStore:
             db.close()
 
     @staticmethod
-    def _execute_statements(db: sqlite3.Connection, script: str) -> None:
-        for statement in script.split(";"):
+    def _execute_statements(db: sqlite3.Connection, script: str | list[str]) -> None:
+        for statement in script.split(";") if isinstance(script, str) else script:
             if statement.strip():
                 db.execute(statement)
 
@@ -687,7 +725,7 @@ class MemoryStore:
         return shard_id, action, dedup
 
     def _get_shard(self, shard_id: str, *, action: str = "stored", deduplicated: bool = False,
-                   score: int = 0) -> MemoryShard:
+                   score: float = 0) -> MemoryShard:
         with self._connection() as db:
             row = db.execute("SELECT * FROM shards WHERE id=?", (shard_id,)).fetchone()
             prov = db.execute("SELECT * FROM provenance WHERE shard_id=? ORDER BY source_ref,chunk_index", (shard_id,)).fetchall()
@@ -702,23 +740,55 @@ class MemoryStore:
         self.get_world(world)
         if sector is not None:
             self.get_sector(world, sector)
-        terms = [term.casefold() for term in re.findall(r"\w+", _required(query, "query"), re.UNICODE)]
+        expression = match_expression(_required(query, "query"))
         if limit < 1:
             raise ValueError("limit must be positive")
-        sql, params = "SELECT id,content FROM shards WHERE world_id=?", [world]
+        if not expression:
+            return []
+        sql = ("SELECT s.id, -bm25(shards_fts) AS score FROM shards_fts "
+               "JOIN shard_index i ON i.doc_id=shards_fts.rowid JOIN shards s ON s.id=i.shard_id "
+               "WHERE shards_fts MATCH ? AND s.world_id=?")
+        params: list[Any] = [expression, world]
         if sector is not None:
-            sql, params = sql + " AND sector_id=?", params + [sector]
+            sql, params = sql + " AND s.sector_id=?", params + [sector]
+        with self._connection() as db:
+            rows = db.execute(sql + " ORDER BY bm25(shards_fts), s.id LIMIT ?", [*params, limit]).fetchall()
+        return [self._get_shard(row["id"], action="matched", score=row["score"]) for row in rows]
+
+    def get_shard(self, shard_id: str) -> MemoryShard:
+        return self._get_shard(shard_id)
+
+    def store_vectors(self, model: str, vectors: Mapping[str, Sequence[float]]) -> None:
+        """Save one embedding per memory so a search never has to embed stored text again."""
+        with self._connection() as db:
+            db.executemany(
+                "INSERT OR REPLACE INTO shard_vectors(shard_id, model, vector) VALUES(?,?,?)",
+                [(shard_id, model, array("f", vector).tobytes()) for shard_id, vector in vectors.items()],
+            )
+
+    def unembedded(self, *, world: str, model: str, limit: int = 64) -> list[tuple[str, str]]:
+        """(id, content) of memories in a project that have no stored embedding for this model."""
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT s.id, s.content FROM shards s WHERE s.world_id=? AND NOT EXISTS("
+                "SELECT 1 FROM shard_vectors v WHERE v.shard_id=s.id AND v.model=?) ORDER BY s.id LIMIT ?",
+                (world, model, limit),
+            ).fetchall()
+        return [(row["id"], row["content"]) for row in rows]
+
+    def vectors(self, *, world: str, model: str, sector: str | None = None) -> list[tuple[str, array]]:
+        sql, params = ("SELECT v.shard_id, v.vector FROM shard_vectors v JOIN shards s ON s.id=v.shard_id "
+                       "WHERE s.world_id=? AND v.model=?"), [world, model]
+        if sector is not None:
+            sql, params = sql + " AND s.sector_id=?", params + [sector]
         with self._connection() as db:
             rows = db.execute(sql, params).fetchall()
-        ranked = []
-        phrase = query.casefold()
+        result = []
         for row in rows:
-            text = row["content"].casefold()
-            score = sum(text.count(term) for term in terms) + (5 if phrase in text else 0)
-            if score:
-                ranked.append((score, row["id"]))
-        ranked.sort(key=lambda value: (-value[0], value[1]))
-        return [self._get_shard(shard_id, action="matched", score=score) for score, shard_id in ranked[:limit]]
+            vector = array("f")
+            vector.frombytes(row["vector"])
+            result.append((row["shard_id"], vector))
+        return result
 
     def shards(self, *, world: str, sector: str | None = None) -> list[MemoryShard]:
         """Return all shards in one explicit scope for provider retrieval."""
@@ -882,9 +952,8 @@ class MemoryStore:
                 for row in doomed:
                     db.execute("DELETE FROM provenance WHERE id=?", (row["id"],))
                     removed_sources += 1
-                    before = db.total_changes
-                    db.execute("DELETE FROM shards WHERE id=? AND NOT EXISTS(SELECT 1 FROM provenance WHERE shard_id=?)", (row["shard_id"], row["shard_id"]))
-                    removed_shards += db.total_changes - before
+                    # rowcount, not total_changes: the search-index triggers also change rows.
+                    removed_shards += db.execute("DELETE FROM shards WHERE id=? AND NOT EXISTS(SELECT 1 FROM provenance WHERE shard_id=?)", (row["shard_id"], row["shard_id"])).rowcount
         return SyncReport(world, sector, removed_sources=removed_sources, removed_shards=removed_shards, **counts)
 
     def status(self, world: str | None = None) -> dict[str, Any]:

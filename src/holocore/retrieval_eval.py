@@ -102,9 +102,13 @@ def run(corpus_dir: str | Path) -> dict[str, Any]:
             def knowledge_search(query: str) -> list[str]:
                 return [hit["path"] for hit in router.archive.search(query, limit=TOP_K)]
 
+            payload_chars: list[int] = []
+
             def routed(query: str) -> list[str]:
                 found = []
-                for result in router.search(query):
+                results = router.search(query)
+                payload_chars.append(sum(len(r.source) + len(r.title) + len(r.text) + len(r.location) for r in results))
+                for result in results:
                     if result.source == "ARCHIVE":
                         found.append(result.location)
                     elif result.source == "MEMORIES":
@@ -117,6 +121,7 @@ def run(corpus_dir: str | Path) -> dict[str, Any]:
             # Position is not meaningful across sources, so the router reports presence only.
             everything = [{**item, "any": [*item["memories"], *item["notes"]]} for item in queries]
             router_any = _measure(everything, "any", routed)
+            average_payload = round(sum(payload_chars) / len(payload_chars))
             router_memory = _measure(queries, "memories", routed_memories)
             report = {
                 "corpus": {"memories": len(corpus["memories"]), "notes": len(corpus["notes"]), "queries": len(queries)},
@@ -126,6 +131,8 @@ def run(corpus_dir: str | Path) -> dict[str, Any]:
                     "queries": router_any["queries"],
                     "answered": router_any["recall_at_3"],
                     "expected_memory_returned": router_memory["recall_at_3"],
+                    "memory_missed": router_memory["missed"],
+                    "average_payload_chars": average_payload,
                     "p50_ms": router_any["p50_ms"],
                     "p95_ms": router_any["p95_ms"],
                     "missed": router_any["missed"],
@@ -154,7 +161,9 @@ def format_report(report: dict[str, Any]) -> str:
         f"{'Router':10} answered {router['answered']:.3f}  expected memory returned {router['expected_memory_returned']:.3f}  "
         f"p50 {router['p50_ms']} ms  p95 {router['p95_ms']} ms  ({router['queries']} queries)"
     )
+    lines.append(f"           average payload: {router['average_payload_chars']} characters per query")
     lines.append("           missed: " + (", ".join(router["missed"]) or "none"))
+    lines.append("           expected memory missed: " + (", ".join(router["memory_missed"]) or "none"))
     return "\n".join(lines)
 
 

@@ -11,6 +11,7 @@ from .atlas import Atlas
 from .config import Config
 from .models import Result
 from .memory_retrieval import MemoryRetriever, OpenAICompatibleEmbedder
+from .text_search import coverage
 
 
 class RouteLoopError(RuntimeError):
@@ -44,18 +45,23 @@ _ROUTE_STACK: ContextVar[tuple[tuple[str, str], ...]] = ContextVar("holocore_rou
 class Router:
     """Check-first router; selected subsystems execute once without recursion."""
 
-    HISTORY = ("previous", "prior", "earlier", "conversation", "history", "remember", "last time", "what did we decide", "what did we try", "past attempt", "lesson learned", "decision", "decided")
-    ARCHIVE = ("decision", "decided", "document", "documented", "guidance", "policy", "rule", "spec", "requirement", "architecture", "brief", "why")
+    # Every source is searched once per request. A Knowledge or Memories hit is returned only
+    # when it covers enough of the question, so code questions stay small without keyword gates.
+    MIN_COVERAGE = 0.5
+    MIN_RELATIVE_SCORE = 0.5
     MAX_ATLAS_RESULTS = 3
-    MAX_ARCHIVE_RESULTS = 3
-    MAX_ARCHIVE_SNIPPET_CHARS = 600
-    MAX_MEMORY_RESULTS = 2
-    MAX_MEMORY_SNIPPET_CHARS = 600
+    MAX_ARCHIVE_RESULTS = 2
+    MAX_ARCHIVE_SNIPPET_CHARS = 400
+    MAX_MEMORY_RESULTS = 3
+    MAX_MEMORY_SNIPPET_CHARS = 300
+    # A recorded decision or preference is worth more than a session summary or a raw source chunk.
+    MEMORY_KIND_WEIGHT = {"decision": 1.3, "preference": 1.15, "fact": 1.0, "entity": 0.8, "summary": 0.8}
+    RAW_SOURCE_WEIGHT = 0.6
 
     def __init__(self, root: Path, config: Config | None = None):
         self.root = root.resolve()
         self.config = config or Config.load(root=self.root)
-        self.archive = ArchiveView(self.config.vault)
+        self.archive = ArchiveView(self.config.vault, index_path=self.config.state_dir / "knowledge-index.db")
         self.atlas = Atlas(
             self.root,
             output=self.config.atlas_graph_path,
@@ -66,6 +72,8 @@ class Router:
         self.animus = self.memories  # v1 compatibility alias
         embedding = (self.config.llm or {}).get("embedding") if self.config.llm else None
         self.retriever = MemoryRetriever(self.memories, OpenAICompatibleEmbedder(str(embedding["base_url"]), str(embedding["model"])) if isinstance(embedding, dict) and embedding.get("base_url") and embedding.get("model") else None)
+        # How alike a memory must be to the question (0 to 1) to count as relevant with no shared words.
+        self.min_similarity = float(embedding.get("min_similarity", 0.5)) if isinstance(embedding, dict) else 0.5
         self.world_id = self.config.world_id or self.root.name
         self.last_plan: RoutePlan | None = None
 
@@ -75,14 +83,15 @@ class Router:
         for sector in ("general", "project", "conversations", "sources"):
             self.memories.create_sector(self.world_id, sector)
 
-    def plan(self, query: str, world: str | None = None) -> RoutePlan:
-        """Check required folders and Atlas freshness before building a read route."""
+    def plan(self, query: str, world: str | None = None, *, atlas_status: dict[str, Any] | None = None) -> RoutePlan:
+        """Check required folders and Atlas freshness before building a read route.
+
+        A caller that has just checked freshness passes ``atlas_status`` so it is not computed twice.
+        """
         scope = world or self.world_id
         required_paths = (self.config.state_dir, self.config.vault)
         missing_paths = tuple(str(path) for path in required_paths if not path.is_dir())
-        atlas_status = self.atlas.freshness()
-        q = query.casefold()
-        use_memories = any(term in q for term in self.HISTORY)
+        atlas_status = atlas_status or self.atlas.freshness()
         plan = RoutePlan(
             query=query,
             world=scope,
@@ -91,25 +100,42 @@ class Router:
             atlas_state=str(atlas_status.get("state", "unknown")),
             atlas_fresh=bool(atlas_status.get("fresh")),
             use_atlas=bool(atlas_status.get("fresh")),
-            use_archive=any(term in q for term in self.ARCHIVE) or use_memories or not bool(atlas_status.get("fresh")),
-            use_memories=use_memories,
+            use_archive=True,
+            use_memories=True,
             phases=("check", "atlas", "archive", "memories", "sources"),
         )
         self.last_plan = plan
         return plan
 
-    @staticmethod
-    def _expanded_query(query: str, hits: list[dict[str, Any]], fields: tuple[str, ...]) -> str:
-        """Add bounded graph/note context while preserving one downstream call."""
-        parts = [query]
-        for hit in hits[:5]:
-            for field in fields:
-                value = str(hit.get(field, "")).strip()
-                if value:
-                    parts.append(value)
-        return " ".join(dict.fromkeys(parts))
+    @classmethod
+    def _relevant(cls, scored: list[tuple[float, float, Any]], limit: int) -> list[Any]:
+        """Keep ranked (score, coverage, hit) entries that are about the question."""
+        best = max((score for score, _, _ in scored), default=0.0)
+        kept = [hit for score, covered, hit in scored
+                if covered >= cls.MIN_COVERAGE and score >= best * cls.MIN_RELATIVE_SCORE]
+        return kept[:limit]
 
-    def search(self, query: str, world: str | None = None) -> list[Result]:
+    def _memory_hits(self, query: str, scope: str) -> list[tuple[float, float, Any]]:
+        try:
+            if self.retriever.embedder is None:
+                hits = self.memories.search(query, world=scope)
+                scored = [(float(hit.score), coverage(query, str(hit.content)), hit) for hit in hits]
+            else:
+                # With embeddings, a memory also counts as relevant when its meaning is close enough.
+                scored = [
+                    (hit.score, max(coverage(query, hit.content), 1.0 if hit.similarity >= self.min_similarity else 0.0), hit.shard)
+                    for hit in self.retriever.search(query, world=scope)
+                ]
+        except KeyError:  # Nothing has been remembered for this project yet; reading must not create it.
+            return []
+        return sorted(((score * self._memory_weight(hit), covered, hit) for score, covered, hit in scored), key=lambda item: -item[0])
+
+    def _memory_weight(self, hit: Any) -> float:
+        if hit.route_hint == "raw-source":
+            return self.RAW_SOURCE_WEIGHT
+        return self.MEMORY_KIND_WEIGHT.get(str(hit.metadata.get("memory_kind", "")), 1.0)
+
+    def search(self, query: str, world: str | None = None, *, atlas_status: dict[str, Any] | None = None) -> list[Result]:
         scope = world or self.world_id
         route_key = (query.casefold(), scope.casefold())
         stack = _ROUTE_STACK.get()
@@ -117,41 +143,28 @@ class Router:
             raise RouteLoopError(f"recursive HoloCore route rejected for query: {query}")
         token = _ROUTE_STACK.set((*stack, route_key))
         try:
-            plan = self.plan(query, scope)
+            plan = self.plan(query, scope, atlas_status=atlas_status)
             results: list[Result] = []
             if not plan.folders_ready:
                 results.append(Result("CHECK", "Required folders missing", "Run holocore init before relying on project knowledge.", "; ".join(plan.missing_paths)))
             atlas_hits: list[dict[str, Any]] = []
-            atlas_limit = 1 if plan.use_memories else self.MAX_ATLAS_RESULTS
             if plan.use_atlas:
-                atlas_hits = self.atlas.search(query)[: atlas_limit]
+                atlas_hits = self.atlas.search(query)[: self.MAX_ATLAS_RESULTS]
                 for hit in atlas_hits:
                     results.append(Result("ATLAS", hit.get("label", hit["id"]), hit.get("kind", "signal"), hit.get("source_file", "")))
             else:
                 results.append(Result("CHECK", f"Atlas {plan.atlas_state}", "Run atlas-refresh before relying on structural context.", str(self.atlas.output)))
 
-            archive_query = self._expanded_query(query, atlas_hits, ("label", "qualified_name", "source_file"))
-            archive_hits: list[dict[str, Any]] = []
-            if plan.use_archive:
-                archive_limit = 1 if plan.use_memories else self.MAX_ARCHIVE_RESULTS
-                archive_hits = self.archive.search(archive_query)[: archive_limit]
-                for hit in archive_hits:
-                    snippet_limit = 180 if plan.use_memories else self.MAX_ARCHIVE_SNIPPET_CHARS
-                    snippet = str(hit.get("snippet", ""))[: snippet_limit]
-                    results.append(Result("ARCHIVE", hit["title"], snippet, hit["path"]))
+            # Code Map names widen the Knowledge search; relevance is still judged against the question itself.
+            hints = [str(hit.get(field, "")) for hit in atlas_hits for field in ("label", "qualified_name", "source_file") if hit.get(field)]
+            archive_hits = self.archive.search(query, extra_terms=hints)
+            scored = [(float(hit.get("score", 0.0)), float(hit.get("coverage", 0.0)), hit) for hit in archive_hits]
+            for hit in self._relevant(scored, self.MAX_ARCHIVE_RESULTS):
+                results.append(Result("ARCHIVE", hit["title"], str(hit.get("snippet", ""))[: self.MAX_ARCHIVE_SNIPPET_CHARS], hit["path"]))
 
-            if plan.use_memories:
-                self.ensure_memory_scope()
-                memory_query = self._expanded_query(archive_query, archive_hits, ("title", "path"))
-                if self.retriever.embedder is None:
-                    hits = self.memories.search(memory_query, world=scope)[:1]
-                    for hit in hits:
-                        source = hit.provenance[0].source_ref if hit.provenance else ""
-                        results.append(Result("MEMORIES", f"Memory {hit.id}", str(hit.content)[:180], source))
-                else:
-                    for hit in self.retriever.search(memory_query, world=scope)[:1]:
-                        source = hit.shard.provenance[0].source_ref if hit.shard.provenance else ""
-                        results.append(Result("MEMORIES", f"Memory {hit.shard.id}", str(hit.content)[:180], source))
+            for hit in self._relevant(self._memory_hits(query, scope), self.MAX_MEMORY_RESULTS):
+                source = hit.provenance[0].source_ref if hit.provenance else ""
+                results.append(Result("MEMORIES", f"Memory {hit.id}", str(hit.content)[: self.MAX_MEMORY_SNIPPET_CHARS], source))
             return results
         finally:
             _ROUTE_STACK.reset(token)
