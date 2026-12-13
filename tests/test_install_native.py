@@ -238,3 +238,25 @@ def test_capture_hooks_merge_preserves_user_json_and_is_idempotent(
     assert "holocore.capture_hook" in json.dumps(central_claude)
     assert codex_path.read_bytes() == codex_first
     assert claude_path.read_bytes() == claude_first
+
+
+def test_cursor_hook_replaces_other_holocore_builds(tmp_path: Path) -> None:
+    import sys
+    from holocore.install import _merge_cursor_hook
+    target = tmp_path / "hooks.json"
+    stale = [
+        {"command": '"C:\\dev\\.venv\\Scripts\\python.exe" -m holocore.capture_hook --client cursor', "timeout": 15},
+        {"command": '"C:\\dev\\dist\\holocore-windows-x64.exe" capture-hook --client cursor', "timeout": 15},
+        {"command": "user-tool --notify", "timeout": 5},
+    ]
+    target.write_text(json.dumps({"version": 1, "hooks": {"stop": stale}}), encoding="utf-8")
+    created, updated, skipped, warnings = [], [], [], []
+    _merge_cursor_hook(target, "stop", created, updated, skipped, warnings)
+    entries = json.loads(target.read_text(encoding="utf-8"))["hooks"]["stop"]
+    assert [entry["command"] for entry in entries][0] == "user-tool --notify"
+    assert len(entries) == 2 and str(Path(sys.executable).resolve()) in entries[1]["command"]
+    assert updated == [target]
+
+    _merge_cursor_hook(target, "stop", created, updated, skipped, warnings)
+    assert skipped == [target]
+    assert json.loads(target.read_text(encoding="utf-8"))["hooks"]["stop"] == entries
