@@ -16,7 +16,7 @@ If you see **Live unavailable**, the plugin has fallen back to a single snapshot
 
 ## Explore the 3D map
 
-Gold suns are projects, cyan stars are AI sessions, violet stars are memories, and mint stars are files. A brief glint travels along a new connection or a file link with a newer event. The space scenery is generated locally. Nebulae, moons, asteroids and the distant gravitational lens are decorative.
+Gold suns are projects, cyan stars are AI sessions, violet stars are memories, and mint stars are files. A brief glint travels along a new connection or a file link with a newer event. The background is pure black. Select a session, memory or file to see it as a textured moon at the center of its connections.
 
 - **Mesh on** shows fine filaments around projects and along recorded links. Press it to turn the mesh off and isolate the actual links. Only selectable items and their links count toward the totals.
 - **Names** shows detailed labels. The default overview keeps project names visible and reveals other names when you zoom in, filter or focus. The list remains available when labels overlap.

@@ -218,16 +218,13 @@
   position: relative;
   overflow: hidden;
   min-width: 0;
-  background:
-    radial-gradient(ellipse 44% 51% at 78% 30%, #37285a55, transparent),
-    radial-gradient(ellipse 55% 46% at 27% 68%, #0d456044, transparent),
-    linear-gradient(145deg, #030712 12%, #0b162d 48%, #050814 80%);
+  background: #000;
 }
 .holocore-board .hcm-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 .holocore-board .hcm-scene:active { cursor: grabbing; }
 .holocore-board .hcm-root :focus-visible,
 .holocore-board .hcb-views button:focus-visible { outline: 2px solid #54dfff; outline-offset: -2px; }
-.holocore-board .hcm-sky, .holocore-board .hcm-pulses, .holocore-board .hcm-caption, .holocore-board .hcm-tip,
+.holocore-board .hcm-pulses, .holocore-board .hcm-caption, .holocore-board .hcm-tip,
 .holocore-board .hcm-hint { pointer-events: none; }
 .holocore-board .hcm-caption { position: absolute; top: 18px; left: 22px; width: 64%; text-shadow: 0 1px 4px #000; }
 .holocore-board .hcm-eyebrow, .holocore-board .hcm-list-title {
