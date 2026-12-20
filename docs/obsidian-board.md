@@ -16,7 +16,11 @@ If you see **Live unavailable**, the plugin has fallen back to a single snapshot
 
 ## Explore the 3D map
 
-Gold stars are projects, cyan stars are AI sessions, violet stars are memories, and mint stars are files. A faint cluster rotates around each project. A brief glint travels along a new connection or a file link with a newer event. The background stars are decorative.
+Gold suns are projects, cyan stars are AI sessions, violet stars are memories, and mint stars are files. A brief glint travels along a new connection or a file link with a newer event. The space scenery is generated locally. Nebulae, moons, asteroids and the distant gravitational lens are decorative.
+
+- **Mesh on** shows fine filaments around projects and along recorded links. Press it to turn the mesh off and isolate the actual links. Only selectable items and their links count toward the totals.
+- **Names** shows detailed labels. The default overview keeps project names visible and reveals other names when you zoom in, filter or focus. The list remains available when labels overlap.
+- Selecting a visible item plays a short wormhole transition. Choose **Pause motion** to navigate without this effect.
 
 - Drag to orbit, Shift-drag to pan, and scroll to zoom. With the canvas focused, use the arrow keys and + or −. **Reset view** or Home restores the camera.
 - Select a star, label, or list entry to center it and see its direct connections. Follow a session to see its files and memories. Choose **All activity** or press Escape on the map to return.
@@ -36,7 +40,7 @@ The map shows up to 40 recent main sessions in the selected period, up to eight 
 | Memories | Up to four memories per session, plus up to three recent memories per project | Memories database shards whose provenance points at that session's transcript |
 | Files touched | Files the session's tool calls touched | Activity ledger actions and their affected items |
 
-Every line on the board is a recorded relationship, never an inferred one:
+The flow board and the main links in the star map use four recorded relationships.
 
 - **project → session:** the session ran in that project.
 - **session → memory:** the memory was distilled from that session's transcript.

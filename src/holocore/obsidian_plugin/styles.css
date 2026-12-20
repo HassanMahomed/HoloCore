@@ -227,7 +227,7 @@
 .holocore-board .hcm-scene:active { cursor: grabbing; }
 .holocore-board .hcm-root :focus-visible,
 .holocore-board .hcb-views button:focus-visible { outline: 2px solid #54dfff; outline-offset: -2px; }
-.holocore-board .hcm-pulses, .holocore-board .hcm-caption, .holocore-board .hcm-tip,
+.holocore-board .hcm-sky, .holocore-board .hcm-pulses, .holocore-board .hcm-caption, .holocore-board .hcm-tip,
 .holocore-board .hcm-hint { pointer-events: none; }
 .holocore-board .hcm-caption { position: absolute; top: 18px; left: 22px; width: 64%; text-shadow: 0 1px 4px #000; }
 .holocore-board .hcm-eyebrow, .holocore-board .hcm-list-title {
@@ -240,7 +240,7 @@
 .holocore-board .hcm-summary, .holocore-board .hcm-hint { color: #9db6ce; font-size: 12px; }
 .holocore-board .hcm-hint { position: absolute; right: 20px; bottom: 23px; }
 .holocore-board .hcm-controls {
-  position: absolute; bottom: 14px; left: 14px; display: flex; padding: 3px;
+  position: absolute; bottom: 14px; left: 14px; display: flex; flex-wrap: wrap; max-width: 95%; padding: 3px;
   background: #0b1b2cee; border: 1px solid #284257; border-radius: 9px; font-size: 12px;
 }
 .holocore-board .hcm-controls button:nth-child(-n+2) { font-size: 19px; line-height: 17px; }
@@ -286,7 +286,7 @@
 .holocore-board .hcm-label { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .holocore-board .hcm-sub { grid-column: 2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .holocore-board .hcm-root button:hover, .holocore-board .hcm-panel button:hover { background: #172e42; color: #fff; }
-@container (max-width: 880px) {
+@container (max-width: 1030px) {
   .holocore-board .hcm-hint { display: none; }
 }
 .holocore-board .hcb-scroller { container-type: inline-size; }
