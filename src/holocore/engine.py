@@ -181,6 +181,16 @@ class HoloCoreEngine:
             self.ensure_atlas()
         self._cache[key] = self.router.search(query, world)
         return self._cache[key]
+    def context(self, query: str, max_chars: int = 1600) -> dict:
+        """Use the active project and recheck sources even in a long-running MCP session."""
+        from .context_pack import build_context
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Provide a question for the context pack.")
+        if type(max_chars) is not int or not 256 <= max_chars <= 12000:
+            raise ValueError("max_chars must be an integer from 256 to 12000.")
+        self._cache.pop((query, None), None)
+        return build_context(self.search(query), self.router.world_id, max_chars)
+
     def status(self) -> dict:
         required = tuple(
             path for path in (

@@ -1,22 +1,47 @@
 # HoloCore Board for Obsidian
 
-**Status:** In development for v1.2. Not part of a release yet.
+The original flow board shipped with HoloCore v1.1.0. This development build adds a live 3D star map in plugin 0.4.0.
 
-The HoloCore Board is an Obsidian plugin that shows HoloCore's own data as one connected flow board. It shows nothing from the vault itself.
+Open **HoloCore Board → Open 3D map** in the Obsidian command palette. Choose **3D map** or **Flow board** in the toolbar. The plugin remembers your choice. Both views use the same local HoloCore activity stream.
+
+![HoloCore star map with three fictional projects and their sessions, memories and files](assets/obsidian-star-map.png)
+
+## Follow activity
+
+**Live** is on by default. The time beside Live shows when the current snapshot was generated. Choose a project and a period of **Last 24 hours**, **Last 7 days**, **Last 30 days** or **All time**. The period selects sessions by their last update. Counts include earlier actions within those sessions.
+
+Turn **Live** off to hold the current view. **Refresh** requests a new snapshot. Turning Live back on catches up to the latest recorded state. Search, camera, local filters and selection are preserved during live updates while the selected item is still present. Hiding or closing the view stops its watcher. Reopening a visible live board starts it again.
+
+If you see **Live unavailable**, the plugin has fallen back to a single snapshot. Check the configured program in the plugin settings, install a build that supports `board --watch` and choose **Refresh** to reconnect. Only activity recorded by HoloCore appears. Check `holocore connections` if a client is missing.
+
+## Explore the 3D map
+
+Gold stars are projects, cyan stars are AI sessions, violet stars are memories, and mint stars are files. A faint cluster rotates around each project. A brief glint travels along a new connection or a file link with a newer event. The background stars are decorative.
+
+- Drag to orbit, Shift-drag to pan, and scroll to zoom. With the canvas focused, use the arrow keys and + or −. **Reset view** or Home restores the camera.
+- Select a star, label, or list entry to center it and see its direct connections. Follow a session to see its files and memories. Choose **All activity** or press Escape on the map to return.
+- Search across the loaded snapshot by name, path, memory text, or agent. Choose a category to narrow the list and highlight matches. Select it again to clear the filter. Hover for details when labels overlap.
+- Choose **Reads**, **Edits** or **Failures** to filter the map. Select a file to see the breakdown per session, or a session to see the breakdown per file. Dashed lines indicate reads without an edit, thick lines indicate edits and coral marks failures. One file can appear under multiple filters.
+- **Copy context** copies the selected item and its direct connections to your clipboard. Check for private paths and memory excerpts before pasting into another app.
+- **Pause motion** stops animation while Live continues receiving data. **Play motion** resumes it. The initial setting follows your system's reduced-motion preference.
+
+The activity filters require a HoloCore build with file event counts. With an older engine the plugin shows total touches. Counts describe hook records, so two hooks can describe the same operation. They include direct subagent activity under the parent session. Only recognized completion events count as reads or edits. Failed events are counted separately. Other events include pre-tool hooks and unknown tools. An edit event alone cannot establish that the file still differs from its last commit.
+
+The map shows up to 40 recent main sessions in the selected period, up to eight file items per session, and the memory excerpts below (up to 280 characters each). Use the project selector to load an individual project even if its sessions fell outside the latest 40. The counts describe this snapshot.
 
 | Column | What a card is | Where it comes from |
 |---|---|---|
-| Projects | A registered HoloCore project | `worlds.json` in the HoloCore Home |
+| Projects | A registered HoloCore project | The project registry in the HoloCore Home |
 | AI sessions | One main AI client session (subagents are counted on the card) | The activity ledger (`agent_runs`) recorded by HoloCore's capture hooks |
 | Memories | Up to four memories per session, plus up to three recent memories per project | Memories database shards whose provenance points at that session's transcript |
-| Files changed | Files the session's tool calls touched | Activity ledger actions and their affected items |
+| Files touched | Files the session's tool calls touched | Activity ledger actions and their affected items |
 
 Every line on the board is a recorded relationship, never an inferred one:
 
 - **project → session:** the session ran in that project.
 - **session → memory:** the memory was distilled from that session's transcript.
 - **project → memory:** a recent project memory that did not come from a session shown on the board.
-- **session → file:** the session changed that file.
+- **session → file:** a recorded tool action involved the file. This can include reads as well as edits.
 
 Click a card to highlight everything it came from and everything that came from it. Use **Open** on a file card to open the file: files inside the vault open in Obsidian, and other files open in their default app.
 
@@ -28,7 +53,10 @@ The plugin runs `holocore board` and draws the JSON that command prints. It neve
 
 ```bash
 holocore board --days 7 --limit 30
+holocore board --watch --days 1 --limit 40
 ```
+
+The first command returns one JSON object. The second writes a full UTF-8 JSON snapshot on its own line at startup and whenever visible content changes. Press Ctrl+C to stop it. The local watcher checks SQLite's change counter and the project registry about once per second. It also rechecks rolling periods once a minute. Multiple writes can arrive together in one update. No network listener, scheduled task or permanent service is required.
 
 ## Install and remove
 
