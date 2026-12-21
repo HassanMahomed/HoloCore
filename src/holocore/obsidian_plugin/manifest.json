@@ -1,9 +1,9 @@
 {
   "id": "holocore-board",
   "name": "HoloCore Board",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "minAppVersion": "1.4.0",
-  "description": "Follow live project activity in a 3D star map or flow board. Explore sessions, memories and file changes.",
+  "description": "Follow activity between projects, sessions, memories and files on a rotating 3D globe or flow board.",
   "author": "HoloCore Contributors",
   "isDesktopOnly": true
 }

@@ -1,6 +1,6 @@
 # HoloCore Board for Obsidian
 
-The original flow board shipped with HoloCore v1.1.0. This development build adds a live 3D star map in plugin 0.4.0.
+The original flow board shipped with HoloCore v1.1.0. This development build adds a live 3D activity globe in plugin 0.4.1.
 
 Open **HoloCore Board → Open 3D map** in the Obsidian command palette. Choose **3D map** or **Flow board** in the toolbar. The plugin remembers your choice. Both views use the same local HoloCore activity stream.
 
@@ -16,9 +16,11 @@ If you see **Live unavailable**, the plugin has fallen back to a single snapshot
 
 ## Explore the 3D map
 
-Gold suns are projects, cyan stars are AI sessions, violet stars are memories, and mint stars are files. A brief glint travels along a new connection or a file link with a newer event. The background is pure black. Select a session, memory or file to see it as a textured moon at the center of its connections.
+Gold suns are projects, cyan stars are AI sessions, violet stars are memories, and mint stars are files. Projects occupy the inner region of one globe. Sessions sit between their projects and the memories and files on the surface. Select an item to center it and arrange its neighbors around it.
 
-- **Mesh on** shows fine filaments around projects and along recorded links. Press it to turn the mesh off and isolate the actual links. Only selectable items and their links count toward the totals.
+- **Flow on** repeats light trails along recorded links, even when the board is idle. These show direction from project to session and on to a memory or file. The repetition and speed are illustrative.
+- **New activity** appears as a brighter gold trail and a small ring at the receiving node. Coral highlights failures. Each new snapshot can group multiple actions. Choose **Flow off** with **Live** enabled to see only new changes. Turn off **Live** and leave **Flow** on to explore a fixed snapshot.
+- **Mesh on** shows a spherical grid of hexagons with twelve pentagons to close the surface. Turn it off to isolate recorded links. The grid and decorative filaments carry no activity and do not count as links.
 - **Names** shows detailed labels. The default overview keeps project names visible and reveals other names when you zoom in, filter or focus. The list remains available when labels overlap.
 - Selecting a visible item plays a short wormhole transition. Choose **Pause motion** to navigate without this effect.
 

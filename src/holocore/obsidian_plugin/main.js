@@ -6,7 +6,7 @@ const { execFile, spawn } = require('child_process');
 
 const VIEW_TYPE = 'holocore-board';
 const ICON = 'holocore-board';
-const DEFAULTS = { command: [], days: 7, project: '', hideNoise: true, view: 'map', motion: null, live: true };
+const DEFAULTS = { command: [], days: 7, project: '', hideNoise: true, view: 'map', motion: null, live: true, flow: true };
 const PERIODS = [[1, 'Last 24 hours'], [7, 'Last 7 days'], [30, 'Last 30 days'], [0, 'All time']];
 const COLUMNS = [
   { key: 'projects', title: 'Projects', empty: 'No projects in this period' },
@@ -307,6 +307,11 @@ class BoardView extends ItemView {
       this.map = new ActivityMap(this.scroller, data, {
         open: path => this.openFile(path),
         motion: this.plugin.settings.motion,
+        flow: this.plugin.settings.flow,
+        setFlow: enabled => {
+          this.plugin.settings.flow = enabled;
+          this.plugin.saveSettings();
+        },
         setMotion: enabled => {
           this.plugin.settings.motion = enabled;
           this.plugin.saveSettings();
@@ -540,8 +545,54 @@ function spherePoint(index, count, radius, phase = 0) {
   return [radius * ring * Math.cos(angle), radius * ring * Math.sin(angle), radius * depth];
 }
 
-function offsetPoint(center, delta) {
-  return center.map((v, axis) => v + delta[axis]);
+// The dual of a subdivided icosahedron closes a hexagonal grid with
+// twelve pentagons. Each cell center is a possible position for a record.
+function globeGrid(frequency) {
+  const phi = (1 + Math.sqrt(5)) / 2;
+  const vertices = [];
+  for (const a of [-1, 1]) for (const b of [-phi, phi]) {
+    vertices.push([0, a, b], [a, b, 0], [b, 0, a]);
+  }
+  const unit = v => v.map(n => n / Math.hypot(...v));
+  const near = (a, b) => Math.hypot(...a.map((n, i) => n - b[i])) < 2.01;
+  const cells = [], corners = [], segments = [];
+  const ids = new Map(), sides = new Map();
+  function triangle(a, b, c) {
+    const center = unit(cells[a].map((n, i) => n + cells[b][i] + cells[c][i]));
+    const id = corners.push(center) - 1;
+    for (const [u, v] of [[a,b], [b,c], [c,a]]) {
+      const key = Math.min(u,v) + ':' + Math.max(u,v);
+      if (sides.has(key)) segments.push([sides.get(key), id]);
+      else sides.set(key, id);
+    }
+  }
+  for (const [i, a] of vertices.entries()) {
+    for (let j = i + 1; j < vertices.length; j++) {
+      const b = vertices[j];
+      if (!near(a,b)) continue;
+      for (const c of vertices.slice(j + 1)) {
+        if (!near(a,c) || !near(b,c)) continue;
+        const point = (u, v) => {
+          const p = unit(a.map((n, k) => n*(frequency-u-v) + b[k]*u + c[k]*v));
+          const key = p.map(n => Math.round(n*1e6)).join(',');
+          if (!ids.has(key)) ids.set(key, cells.push(p) - 1);
+          return ids.get(key);
+        };
+        for (let u = 0; u < frequency; u++) for (let v = 0; u + v < frequency; v++) {
+          const m = point(u+1, v), n = point(u, v+1);
+          triangle(point(u, v), m, n);
+          if (u + v + 2 <= frequency) triangle(m, n, point(u+1, v+1));
+        }
+      }
+    }
+  }
+  return { cells, corners, segments };
+}
+
+function linkPhase(key) {
+  let value = 2166136261;
+  for (const char of key) value = Math.imul(value ^ char.charCodeAt(0), 16777619);
+  return (value >>> 0) / 4294967296;
 }
 
 function skyRandom(seed) {
@@ -626,12 +677,14 @@ class ActivityMap {
     this.root = mapElement(parent, 'div', 'root');
     this.win = parent.ownerDocument.defaultView;
     this.motion = actions.motion ?? !this.win.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.flow = actions.flow ?? true;
     this.load(data);
     this.buildView(parent);
   }
 
   load(data, previous) {
-    const oldLinks = new Map((previous?.links || []).map(link => [JSON.stringify([link.source, link.target]), link]));
+    const priorEdges = new Map((this.edges || []).map(edge => [edge.key, edge]));
+    const compare = previous && previous !== data;
     this.hasEvents = data.files.some(item => item.reads != null);
     this.nodes = new Map();
     for (const type of Object.keys(MAP_TYPES)) {
@@ -653,9 +706,20 @@ class ActivityMap {
         a.activity.set(b, link);
         b.activity.set(a, link);
       }
-      const old = oldLinks.get(JSON.stringify([link.source, link.target]));
-      const changed = previous && (!old || link.latest !== old.latest);
-      this.edges.push({ a, b, link, changed });
+      const key = JSON.stringify([link.source, link.target]);
+      const prior = priorEdges.get(key);
+      const old = prior?.link;
+      const changed = !!compare && (!old || link.latest !== old.latest ||
+        (b.type === 'files' && ['reads', 'edits', 'failed', 'other'].some(k => link[k] > (old[k] || 0))) ||
+        (b.type === 'sessions' && b.item.actions > prior.b.item.actions));
+      const failure = link.failed > (old?.failed || 0);
+      // A busy session can change again before a particle reaches its target.
+      // Retain in-flight markers, including across unrelated snapshot updates.
+      const flashes = compare ? (prior?.flashes || []).filter(f => this.elapsed - f.start < 2.5) : [];
+      if (changed && this.motion) {
+        flashes.push({ start: this.elapsed, color: failure ? '#ff8679' : '#ffce79' });
+      }
+      this.edges.push({ a, b, link, changed, key, phase: linkPhase(key), flashes: flashes.slice(-4) });
     }
   }
 
@@ -665,7 +729,6 @@ class ActivityMap {
     const end = this.input.selectionEnd;
     const selected = this.selected?.id;
     this.load(data, previous);
-    this.changedAt = this.elapsed;
     this.focus(selected, false);
     Object.assign(this, { yaw, pitch, zoom, panX, panY, filter, eventFilter: this.hasEvents ? eventFilter : '' });
     this.input.value = query;
@@ -686,6 +749,10 @@ class ActivityMap {
     mapElement(caption, 'div', 'eyebrow', 'PROJECT STAR MAP');
     this.heading = mapElement(caption, 'div', 'heading');
     this.summary = mapElement(caption, 'div', 'summary');
+    this.legend = mapElement(caption, 'div', 'legend');
+    this.guide = mapElement(this.legend, 'span', 'guide', 'Recorded flow');
+    mapElement(this.legend, 'span', 'fresh', 'New activity');
+    mapElement(this.legend, 'span', 'failure', 'Failure');
     this.tip = mapElement(this.stage, 'div', 'tip');
     this.tip.hidden = true;
     const controls = mapElement(this.stage, 'div', 'controls');
@@ -694,10 +761,26 @@ class ActivityMap {
     mapButton(controls, 'Reset view', () => this.resetCamera());
     this.pause = mapButton(controls, '', () => {
       this.motion = !this.motion;
+      if (!this.motion) {
+        this.jump = null;
+        for (const edge of this.edges) edge.flashes.length = 0;
+      }
       this.actions.setMotion(this.motion);
       this.animate();
     });
     this.pause.title = 'Toggle network animation';
+    const flow = mapButton(controls, '', () => {
+      this.flow = !this.flow;
+      this.actions.setFlow?.(this.flow);
+      updateFlow();
+      this.animate();
+    });
+    const updateFlow = () => {
+      flow.textContent = this.flow ? 'Flow on' : 'Flow off';
+      flow.setAttribute('aria-pressed', String(this.flow));
+      flow.title = 'Loop direction markers along recorded links. New activity is highlighted separately.';
+    };
+    updateFlow();
     this.dust = true;
     this.labels = false;
     const mesh = mapButton(controls, 'Mesh on', () => {
@@ -705,7 +788,7 @@ class ActivityMap {
       mesh.textContent = this.dust ? 'Mesh on' : 'Mesh off';
       this.requestDraw();
     });
-    mesh.title = 'Toggle decorative filaments along recorded links';
+    mesh.title = 'Show or hide the hexagonal globe';
     const labels = mapButton(controls, 'Names', () => {
       this.labels = !this.labels;
       labels.textContent = this.labels ? 'Fewer names' : 'Names';
@@ -825,32 +908,55 @@ class ActivityMap {
       node.xyz = pos;
       this.shown.add(node);
     };
+    const frequency = this.nodes.size > 320 ? 9 : 6;
+    if (this.frequency !== frequency) {
+      this.frequency = frequency;
+      this.globe = globeGrid(frequency);
+    }
+    const free = new Set(this.globe.cells);
+    // Allocate each outer item a unique cell, keeping related branches in
+    // adjacent sectors. Use the same layout regardless of camera rotation.
+    const outer = (node, angle, depth) => {
+      if (this.shown.has(node)) return;
+      const radial = Math.sqrt(1-depth*depth);
+      const x = radial*Math.cos(angle), y = radial*Math.sin(angle);
+      let best, score = -Infinity;
+      for (const cell of free) {
+        const dot = x*cell[0]+y*cell[1]+depth*cell[2];
+        if (dot > score) { score = dot; best = cell; }
+      }
+      free.delete(best);
+      place(node, best || [x,y,depth]);
+    };
+    const sorted = items => [...items].sort((a,b) => a.id.localeCompare(b.id));
     if (center) {
       place(center, origin);
-      const adjacent = [...center.neighbors];
-      adjacent.forEach((node, i) => place(node, spherePoint(i, adjacent.length, 0.77, 0.35)));
+      const adjacent = sorted(center.neighbors);
+      adjacent.forEach((node,i) => {
+        const depth = adjacent.length > 9 ? 1-2*(i+0.5)/adjacent.length : 0.48*Math.cos(i*2.4);
+        outer(node, 0.25 + i*(adjacent.length > 9 ? 2.399963 : TURN/adjacent.length), depth);
+      });
     } else {
-      const projects = [...this.nodes.values()].filter(n => n.type === 'projects');
-      const spread = projects.length === 1 ? 0.63 : Math.min(0.39, 0.68 / Math.sqrt(projects.length));
+      const projects = sorted([...this.nodes.values()].filter(n => n.type === 'projects'));
+      const sector = TURN / Math.max(1, projects.length);
       projects.forEach((project, i) => {
-        const angle = i * TURN / projects.length + 0.27;
-        const hub = projects.length === 1 ? origin : projects.length <= 5
-          ? [Math.cos(angle) * 0.67, Math.sin(angle) * 0.54, 0.1 * Math.cos(angle)]
-          : spherePoint(i, projects.length, 0.73);
+        const angle = sector*i - 0.43;
+        const hub = projects.length === 1 ? origin : projects.length > 7
+          ? spherePoint(i, projects.length, 0.56)
+          : [0.42*Math.cos(angle), 0.42*Math.sin(angle), 0.1*Math.sin(i*3)];
         place(project, hub);
-        const branch = [...project.neighbors];
-        branch.forEach((child, j) => {
-          const theta = angle + (j + 0.5) * TURN / branch.length + 0.23*Math.sin(41*j+i);
-          const vector = branch.length > 9 ? spherePoint(j, branch.length, spread, i + 0.6)
-            : [spread * Math.cos(theta), spread * Math.sin(theta), spread * Math.sin(2 * theta + i) * 0.64];
-          place(child, offsetPoint(hub, vector));
-          if (child.type !== 'sessions') return;
-          const leaves = [...child.neighbors].filter(n => n.type !== 'projects');
-          leaves.forEach((leaf, k) => {
-            const azimuth = Math.atan2(vector[1], vector[0]) + ((k + 0.5) / leaves.length - 0.5) * 3.8;
-            const distance = spread * (leaves.length > 5 && k % 2 ? 0.30 : 0.48);
-            place(leaf, offsetPoint(child.xyz, [distance * Math.cos(azimuth),
-              distance * Math.sin(azimuth), distance * Math.sin(k * 2 + j)]));
+        const branch = sorted(project.neighbors);
+        branch.forEach((child,j) => {
+          const theta = angle + ((j+0.5)/branch.length-0.5)*sector;
+          const depth = Math.sin(j*2.4+i)*0.54;
+          if (child.type !== 'sessions') return outer(child,theta,depth);
+          const distance = 0.63 + 0.09*Math.cos(2.4*j+i);
+          place(child,[distance*Math.cos(theta),distance*Math.sin(theta),depth*0.8]);
+          const leaves = sorted([...child.neighbors].filter(n=>n.type !== 'projects'));
+          leaves.forEach((leaf,k) => {
+            const shift = ((k+0.5)/leaves.length - 0.5);
+            const azimuth = theta + shift*Math.min(0.88,sector/branch.length);
+            outer(leaf, azimuth, 0.84*Math.sin(2.4*k + 1.3*j + i + 0.8));
           });
         });
       });
@@ -1030,7 +1136,7 @@ class ActivityMap {
   draw() {
     const ctx = this.canvas.getContext('2d');
     ctx.clearRect(0, 0, this.w, this.h);
-    this.unit = Math.min(this.w * 0.45, this.h * 0.42) * this.zoom;
+    this.unit = Math.min(this.w * 0.445, this.h * 0.415) * this.zoom;
     this.targets = [];
     this.trails = [];
     this.worlds = [];
@@ -1039,6 +1145,7 @@ class ActivityMap {
       this.animate();
       return;
     }
+    this.drawNetwork(ctx);
     const nodes = [...this.shown];
     for (const node of nodes) {
       Object.assign(node, this.project(node.xyz));
@@ -1050,13 +1157,29 @@ class ActivityMap {
         this.worlds.push(node);
       }
     }
-    for (const { a, b, link, changed } of this.connections) {
+    for (const edge of this.connections) {
+      const { a, b, link } = edge;
       const dim = this.eventFilter ? !link[this.eventFilter] || (!this.matches.has(a) && !this.matches.has(b))
         : this.matches && !this.matches.has(a) && !this.matches.has(b);
       const gradient = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
       gradient.addColorStop(0, a.color);
       gradient.addColorStop(1, link.failed ? '#ff8679' : b.color);
       ctx.strokeStyle = gradient;
+      // Faint strands converge at the same two endpoints as the recorded
+      // edge. Keep the straight path clear for moving direction markers.
+      if (this.dust && !dim && this.connections.length < 180) {
+        const dx = b.x-a.x, dy = b.y-a.y;
+        const strands = this.connections.length < 65 ? 8 : 3;
+        ctx.globalAlpha = 0.17;
+        ctx.lineWidth = 0.59;
+        ctx.beginPath();
+        for (let k = 1; k <= strands; k++) {
+          const f = (k % 2 ? 1 : -1)*(0.034 + 0.023*k);
+          ctx.moveTo(a.x,a.y);
+          ctx.quadraticCurveTo(a.x + dx*0.44 - dy*f, a.y + dy*0.44 + dx*f, b.x,b.y);
+        }
+        ctx.stroke();
+      }
       ctx.globalAlpha = dim ? 0.055 : this.selected ? 0.85 : 0.62;
       ctx.lineWidth = link.edits ? 1.65 : a.type === 'projects' ? 1.1 : 0.85;
       if (link.reads && !link.edits) ctx.setLineDash([4, 4]);
@@ -1065,9 +1188,8 @@ class ActivityMap {
       ctx.lineTo(b.x, b.y);
       ctx.stroke();
       ctx.setLineDash([]);
-      if (!dim) this.trails.push({ a, b, changed, failed: link.failed });
+      if (!dim) this.trails.push(edge);
     }
-    this.drawNetwork(ctx);
     nodes.sort((a, b) => a.depth - b.depth);
     for (const node of nodes) this.drawNode(ctx, node);
     ctx.globalAlpha = 1;
@@ -1167,40 +1289,38 @@ class ActivityMap {
 
   drawNetwork(ctx) {
     if (!this.dust) return;
-    // Render a tapered filament bundle along each real link. The faint
-    // triangulation is local to that link and never joins unrelated records.
+    const { corners, segments } = this.globe;
+    const projected = corners.map(p => this.project(p));
+    const radius = this.unit / Math.sqrt(1 - 1 / (3.8*3.8));
+    const x = this.w/2 + this.panX, y = this.h/2 + this.panY;
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const samples = Math.max(8, Math.min(76, Math.floor(4000/this.trails.length)));
-    for (const [index, edge] of this.trails.entries()) {
-      const { a, b } = edge;
-      const random = skyRandom(1021+index*93);
-      const distance = Math.hypot(...a.xyz.map((n,i)=>n-b.xyz[i]));
-      const width = Math.min(0.245, distance*0.64);
-      const points = [a];
-      const tint = b.type === 'sessions' ? '#a6daff' : b.type === 'files' ? '#8fe8dc' : '#f1adb3';
-      const path = new Path2D();
-      for (let j=1; j<=samples; j++) {
-        const t = j/samples;
-        const spread = width * Math.pow(Math.sin(t*Math.PI),0.75);
-        const v = a.xyz.map((n,i)=> n+(b.xyz[i]-n)*t + spread*(random()+random()-1));
-        const p = j === samples ? b : this.project(v);
-        points.push(p);
-        for (let k=0; k<3; k++) {
-          const q = points[Math.max(0, j-1-Math.floor(random()*Math.min(j,9)))];
-          path.moveTo(q.x,q.y); path.lineTo(p.x,p.y);
-        }
-        ctx.globalAlpha = 0.28 + random()*0.52;
-        if (j%6===0) this.star(ctx,p.x,p.y,0.75+random()*0.85,tint);
-        else {
-          ctx.fillStyle = tint;
-          ctx.beginPath(); ctx.arc(p.x,p.y,0.35+random()*0.74,0,TURN); ctx.fill();
-        }
+    const rim = ctx.createRadialGradient(x,y,0,x,y,radius*1.06);
+    rim.addColorStop(0, '#04132110');
+    rim.addColorStop(0.72, '#15405b24');
+    rim.addColorStop(0.91, '#2c8da844');
+    rim.addColorStop(0.942, '#75ebff66');
+    rim.addColorStop(0.945, '#379ace22');
+    rim.addColorStop(1, '#23597200');
+    ctx.fillStyle = rim;
+    ctx.fillRect(x-radius*1.06, y-radius*1.06, radius*2.12, radius*2.12);
+    for (const front of [false, true]) {
+      ctx.beginPath();
+      for (const [i,j] of segments) {
+        const a = projected[i], b = projected[j];
+        if (((a.depth+b.depth)/2 > 1/3.8) !== front) continue;
+        ctx.moveTo(a.x,a.y);
+        ctx.lineTo(b.x,b.y);
       }
-      ctx.globalAlpha = 0.28;
-      ctx.lineWidth = 0.46;
-      ctx.strokeStyle = tint;
-      ctx.stroke(path);
+      ctx.lineWidth = front ? 0.83 : 0.58;
+      ctx.strokeStyle = front ? '#80daff75' : '#6799e532';
+      ctx.stroke();
+    }
+    for (const p of projected) {
+      const front = p.depth > 1/3.8;
+      ctx.fillStyle = front ? '#c8f3ffb5' : '#8aabdd66';
+      ctx.beginPath();
+      ctx.arc(p.x,p.y,front ? 1.23 : 0.78,0,TURN);
+      ctx.fill();
     }
     ctx.restore();
   }
@@ -1211,12 +1331,12 @@ class ActivityMap {
     const opacity = node.dim ? 0.13 : 1;
     const turn = time * 0.022 + index * 1.73 + this.yaw;
     const tilt = this.pitch - 0.33;
-    const count = this.worlds.length > 8 ? 40 : 144;
+    const count = this.worlds.length > 8 ? 24 : 72;
     const random = skyRandom(9707+index*22);
     const web = new Path2D();
     const points = [];
     for (let i = 0; i < count; i++) {
-      const [a, b, c] = spherePoint(i, count, r * (0.74 + 1.63*random()**0.8), turn);
+      const [a, b, c] = spherePoint(i, count, r * (0.65 + 0.95*random()**0.8), turn);
       const u = x + a, v = y + b*Math.cos(tilt)-c*Math.sin(tilt);
       ctx.globalAlpha = opacity*(0.59+0.14*c/r);
       if (i%9 === 0) this.star(ctx,u,v,0.78+random()*0.85,color);
@@ -1241,13 +1361,56 @@ class ActivityMap {
     ctx.globalAlpha = 1;
   }
 
-  drawSignal(ctx, edge, time) {
-    if (!edge.changed || !this.motion) return;
-    const t = (time - this.changedAt) / 2.8;
-    if (t < 0 || t >= 1) return;
-    const { a, b } = edge;
-    ctx.globalAlpha = Math.sin(Math.PI * t);
-    this.star(ctx, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, 2.4, edge.failed ? '#ff8679' : b.color);
+  drawSignal(ctx, edge, time, index) {
+    if (!this.motion) return;
+    const { phase, link, flashes } = edge;
+    let fresh = false;
+    for (const flash of flashes) {
+      const age = time - flash.start;
+      if (age < 0 || age >= 2.5) continue;
+      fresh = true;
+      this.drawParticle(ctx, edge, Math.min(1, age / 1.65), flash.color,
+        Math.min(1, (2.5-age)/0.85), age);
+    }
+    if (fresh || !this.flow) return;
+    // Stagger a bounded number of direction markers, even on large maps.
+    // New activity always gets priority over the looping connection guides.
+    const groups = Math.ceil(this.trails.length/40);
+    const cycle = time/3.6 + phase;
+    if (Math.floor(cycle)%groups !== index%groups) return;
+    const t = (cycle%1)*1.18;
+    if (t > 1) return;
+    this.drawParticle(ctx, edge, t, link.failed ? '#ff8679' : edge.b.color,
+      Math.min(0.95, 7*t, 7*(1-t)));
+  }
+
+  drawParticle(ctx, { a, b }, t, color, alpha, age = null) {
+    const fresh = age !== null;
+    const dx = b.x-a.x, dy = b.y-a.y;
+    const length = Math.hypot(dx,dy);
+    if (length < 4) return;
+    const x = a.x+dx*t, y = a.y+dy*t;
+    const tail = Math.max(0, t-Math.min(0.39, 65/length));
+    ctx.globalAlpha = alpha;
+    if (tail < t) {
+      const tx = a.x+dx*tail, ty = a.y+dy*tail;
+      const fade = ctx.createLinearGradient(tx,ty,x,y);
+      fade.addColorStop(0,color+'00');
+      fade.addColorStop(0.76,color);
+      fade.addColorStop(1,'#ffffff');
+      ctx.strokeStyle = fade;
+      ctx.lineWidth = fresh ? 3.2 : 1.9;
+      ctx.beginPath();
+      ctx.moveTo(tx,ty); ctx.lineTo(x,y); ctx.stroke();
+    }
+    this.star(ctx,x,y,fresh ? 4.6 : 2.9,color);
+    if (fresh && age > 1.65) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.arc(b.x,b.y,b.r + 19*(age-1.65),0,TURN);
+      ctx.stroke();
+    }
     ctx.globalAlpha = 1;
   }
 
@@ -1280,6 +1443,8 @@ class ActivityMap {
   animate() {
     this.win.cancelAnimationFrame(this.frame);
     this.pause.textContent = this.motion ? 'Pause motion' : 'Play motion';
+    this.legend.hidden = !this.motion;
+    this.guide.hidden = !this.flow;
     if (this.destroyed || !this.w || !this.h || !this.worlds || !this.shown.size) return;
     const ctx = this.overlay.getContext('2d');
     const playing = this.motion && this.visible && !this.root.ownerDocument.hidden;
@@ -1290,7 +1455,7 @@ class ActivityMap {
         ctx.clearRect(0, 0, this.w, this.h);
         ctx.globalCompositeOperation = 'lighter';
         this.worlds.forEach((node, i) => this.drawWorld(ctx, node, this.elapsed, i));
-        for (const edge of this.trails) this.drawSignal(ctx, edge, this.elapsed);
+        this.trails.forEach((edge, i) => this.drawSignal(ctx, edge, this.elapsed, i));
         this.drawJump(ctx, this.elapsed);
       }
       if (playing) this.frame = this.win.requestAnimationFrame(tick);

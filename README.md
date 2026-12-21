@@ -155,7 +155,7 @@ holocore handoffs list --status open
 
 ### Development preview
 
-The [Obsidian Board](docs/obsidian-board.md) now shows live project activity on a 3D star map. Choose a time period, filter reads, edits or failures, and select a star to inspect its connections or copy them for a handoff. Use **Names** for detailed labels or switch off **Mesh** to isolate recorded links. **Live** follows changes while the board is visible. **Pause motion** stops the animation independently. For a local stream of JSON snapshots, run `holocore board --watch --days 7`.
+The [Obsidian Board](docs/obsidian-board.md) shows project activity on a 3D globe with a hexagonal grid. **Flow** animates recorded connections between projects, sessions, memories and files. **Live** highlights incoming changes in gold and failures in coral. Switch off Flow to see only new activity. Choose a time period, filter reads, edits or failures, and select a star to inspect or copy its connections. For a local stream of JSON snapshots, run `holocore board --watch --days 7`.
 
 ![HoloCore Board 3D star map with sample activity](docs/assets/obsidian-star-map.png)
 

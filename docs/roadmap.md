@@ -47,7 +47,7 @@ The first v1.2 milestone is measurable performance improvement. Establish baseli
 
 - Provide compact, source-labelled packs for fixing a bug, continuing previous work, and explaining a feature or code area.
 
-The [HoloCore Board](obsidian-board.md) Obsidian plugin, a read-only flow board of projects, AI sessions, memories, and changed files, shipped in v1.1.0 and is installed per vault by Setup. The 0.4.0 plugin preview adds a live 3D star map, file event filters and a local snapshot stream. The development build also exposes compact context briefs through the CLI and MCP. Full memory review and conflict handling remain planned.
+The [HoloCore Board](obsidian-board.md) Obsidian plugin, a read-only flow board of projects, AI sessions, memories, and changed files, shipped in v1.1.0 and is installed per vault by Setup. The 0.4.1 plugin preview adds a hexagonal 3D globe with animated links and live activity, file event filters and a local snapshot stream. The development build also exposes compact context briefs through the CLI and MCP. Full memory review and conflict handling remain planned.
 
 ## v1.3 — Notion and collaborative handoffs
 

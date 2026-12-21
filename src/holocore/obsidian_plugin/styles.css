@@ -235,6 +235,17 @@
 }
 .holocore-board .hcm-heading { font-size: 21px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .holocore-board .hcm-summary, .holocore-board .hcm-hint { color: #9db6ce; font-size: 12px; }
+.holocore-board .hcm-legend:not([hidden]) {
+  display: flex; gap: 6px 15px; flex-wrap: wrap; margin-top: 9px; color: #c3d4e7; font-size: 11px;
+}
+.holocore-board .hcm-legend span::before {
+  content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; box-shadow: 0 0 7px currentColor; margin: 0 6px 1px 0;
+}
+.holocore-board .hcm-guide::before { color: #74e2ff; }
+.holocore-board .hcm-fresh::before { color: #ffce79; }
+.holocore-board .hcm-failure::before { color: #ff8679; }
+.holocore-board .hcm-controls button[aria-pressed=true] { color: #88e5ff; }
 .holocore-board .hcm-hint { position: absolute; right: 20px; bottom: 23px; }
 .holocore-board .hcm-controls {
   position: absolute; bottom: 14px; left: 14px; display: flex; flex-wrap: wrap; max-width: 95%; padding: 3px;
@@ -283,7 +294,7 @@
 .holocore-board .hcm-label { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .holocore-board .hcm-sub { grid-column: 2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .holocore-board .hcm-root button:hover, .holocore-board .hcm-panel button:hover { background: #172e42; color: #fff; }
-@container (max-width: 1030px) {
+@container (max-width: 1100px) {
   .holocore-board .hcm-hint { display: none; }
 }
 .holocore-board .hcb-scroller { container-type: inline-size; }
@@ -295,4 +306,5 @@
   .holocore-board .hcm-caption { top: 8px; left: 12px; }
   .holocore-board .hcm-heading { font-size: 16px; }
   .holocore-board .hcm-controls { bottom: 6px; left: 6px; }
+  .holocore-board .hcm-legend:not([hidden]) { gap: 4px 9px; margin-top: 4px; }
 }
