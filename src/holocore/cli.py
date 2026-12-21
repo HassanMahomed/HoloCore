@@ -213,11 +213,18 @@ def main() -> int:
     board.add_argument("--days", type=int, default=7, help="Sessions active in the last N days (0 = all time)")
     board.add_argument("--limit", type=int, default=30, help="Most recent sessions to include")
     board.add_argument("--show-noise", action="store_true", help="Include short or mechanical memory fragments")
+    board.add_argument("--watch", action="store_true", help="Stream changed board snapshots as UTF-8 JSON lines")
+    board.add_argument("--stop-on-eof", action="store_true", help=argparse.SUPPRESS)
     obsidian_plugin = sub.add_parser("obsidian-plugin", help="Install or remove the HoloCore board plugin in Obsidian vaults")
     plugin_sub = obsidian_plugin.add_subparsers(dest="plugin_command", required=True)
     plugin_sub.add_parser("vaults", help="List Obsidian vaults on this computer and whether the plugin is installed")
     plugin_sub.add_parser("install", help="Install the plugin into a vault").add_argument("--vault", required=True)
     plugin_sub.add_parser("uninstall", help="Remove the plugin from a vault").add_argument("--vault", required=True)
+    folders = sub.add_parser("project-folders", help="Folders whose subfolders are projects, registered automatically when an AI app works in them")
+    folders_sub = folders.add_subparsers(dest="folders_command", required=True)
+    folders_sub.add_parser("list", help="Show the project folders")
+    folders_sub.add_parser("add", help="Add a project folder, such as C:\\Projects").add_argument("path")
+    folders_sub.add_parser("remove", help="Stop treating a folder as a project folder").add_argument("path")
     watch = sub.add_parser("watch", help="Automatically refresh every World and the Obsidian vault")
     watch.add_argument("--home", help="Shared HoloCore Home directory")
     watch.add_argument("--interval", type=float, default=30.0, help="Polling interval in seconds (default: 30)")
@@ -257,6 +264,9 @@ def main() -> int:
     cleanup = sub.add_parser("cleanup", help="Safely remove legacy HoloCore files from this project")
     cleanup.add_argument("--apply", action="store_true", help="Actually remove verified legacy artifacts")
     search = sub.add_parser("search"); search.add_argument("query"); search.add_argument("--world")
+    context = sub.add_parser("context", help="Collect a compact, cited brief for the active project.")
+    context.add_argument("query")
+    context.add_argument("--max-chars", type=int, default=1600, help="Evidence budget including citations (256–12000).")
     research = sub.add_parser("research", help="Build a scoped research evidence brief"); research.add_argument("question"); research.add_argument("--sector")
     architecture = sub.add_parser("architecture", help="Build a scoped architecture evidence brief"); architecture.add_argument("question"); architecture.add_argument("--sector")
     sub.add_parser("code-map-refresh", aliases=["atlas-refresh"], help="Refresh the project Code Map")
@@ -530,9 +540,28 @@ def main() -> int:
         print(json.dumps(value, indent=2, default=str) if args.json else f"Obsidian vault written to {value['path']}")
         return 0
     if args.command == "board":
-        from .board import build_board
-        value = build_board(args.home, project=args.project, days=args.days or None, limit=args.limit,
-                            hide_noise=not args.show_noise)
+        from .board import build_board, stream_board
+        options = dict(project=args.project, days=args.days or None, limit=args.limit, hide_noise=not args.show_noise)
+        if args.watch:
+            from threading import Event, Thread
+            stop = Event()
+            if args.stop_on_eof:
+                # Obsidian owns the pipe. EOF also covers a crash of the parent process.
+                def wait_for_close():
+                    try:
+                        while os.read(0, 1):
+                            pass
+                    finally:
+                        stop.set()
+                Thread(target=wait_for_close, daemon=True).start()
+            try:
+                for value in stream_board(args.home, stop=stop, **options):
+                    sys.stdout.buffer.write((json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8"))
+                    sys.stdout.buffer.flush()
+            except (BrokenPipeError, KeyboardInterrupt):
+                stop.set()
+            return 0
+        value = build_board(args.home, **options)
         # Always UTF-8: the Obsidian plugin decodes it so, and a Windows pipe defaults to the ANSI code page.
         sys.stdout.flush()
         sys.stdout.buffer.write((json.dumps(value, ensure_ascii=False, default=str) + "\n").encode("utf-8"))
@@ -551,6 +580,22 @@ def main() -> int:
             print(f"HoloCore Obsidian plugin: {exc}", file=sys.stderr)
             return 1
         print(json.dumps(value, indent=2, default=str))
+        return 0
+    if args.command == "project-folders":
+        from .project_roots import project_folders, save_project_folders
+        home = HomeManager().home
+        current = project_folders(home)
+        if args.folders_command != "list":
+            path = Path(args.path).expanduser().resolve()
+            if args.folders_command == "add":
+                if not path.is_dir():
+                    print(f"HoloCore: {path} is not a folder", file=sys.stderr)
+                    return 1
+                current = save_project_folders(home, [*current, path])
+            else:
+                current = save_project_folders(home, [item for item in current
+                                                      if os.path.normcase(str(item)) != os.path.normcase(str(path))])
+        print(json.dumps({"project_folders": [str(item) for item in current]}, indent=2))
         return 0
     if args.command == "watch":
         from .obsidian_watch import (
@@ -653,6 +698,11 @@ def main() -> int:
     elif args.command == "status": value = engine.status()
     elif args.command == "doctor": value = {**engine.status(), "stored_secrets": engine.scan_secrets()}
     elif args.command == "search": value = [r.__dict__ for r in engine.search(args.query, args.world)]
+    elif args.command == "context":
+        try:
+            value = engine.context(args.query, args.max_chars)
+        except ValueError as exc:
+            parser.error(str(exc))
     elif args.command == "memory-embed": value = engine.embed_memories()
     elif args.command in {"research", "architecture"}:
         from .guided_workflows import run_guided_workflow

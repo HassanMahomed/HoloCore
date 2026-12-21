@@ -105,10 +105,10 @@
   text-transform: uppercase;
   color: var(--hcb-muted);
 }
-.holocore-board .hcb-column-0 .hcb-column-head { border-color: var(--hcb-plum); }
-.holocore-board .hcb-column-1 .hcb-column-head { border-color: var(--hcb-rust); }
-.holocore-board .hcb-column-2 .hcb-column-head { border-color: var(--hcb-copper); }
-.holocore-board .hcb-column-3 .hcb-column-head { border-color: var(--hcb-amber); }
+.holocore-board .hcb-column-projects .hcb-column-head { border-color: var(--hcb-plum); }
+.holocore-board .hcb-column-sessions .hcb-column-head { border-color: var(--hcb-rust); }
+.holocore-board .hcb-column-memories .hcb-column-head { border-color: var(--hcb-copper); }
+.holocore-board .hcb-column-files .hcb-column-head { border-color: var(--hcb-amber); }
 .holocore-board .hcb-count { padding: 1px 8px; border-radius: 999px; background: var(--hcb-panel); color: var(--hcb-text); letter-spacing: 0; }
 .holocore-board .hcb-empty { padding: 16px 12px; border: 1px dashed var(--hcb-line); border-radius: 9px; color: var(--hcb-faint); font-size: 12.5px; text-align: center; }
 
@@ -186,3 +186,125 @@
 .holocore-board .hcb-message p { margin: 6px 0; overflow-wrap: anywhere; }
 .holocore-board .hcb-footer { padding: 8px 18px; border-top: 1px solid var(--hcb-line); font-size: 12px; color: var(--hcb-muted); background: #1d1b2ee6; }
 .holocore-board .hcb-footer.is-empty { display: none; }
+
+/* 3D map */
+.holocore-board .hcb-views { display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: #0b1221; }
+.holocore-board .hcb-views button,
+.holocore-board .hcm-root button {
+  font: inherit;
+  padding: 6px 10px;
+  height: auto;
+  color: #bdd1e1;
+  background: transparent;
+  box-shadow: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.holocore-board .hcb-views button { font-size: 13px; }
+.holocore-board .hcb-views button[aria-pressed=true] { background: #183348; color: #91eaff; }
+.holocore-board .hcm-root {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(248px, 25%, 342px);
+  height: 100%;
+  min-height: 410px;
+  background: #060e19;
+  color: #e7f3ff;
+  font: 13px/1.45 "Segoe UI", system-ui, sans-serif;
+  container-type: inline-size;
+}
+.holocore-board .hcm-root * { box-sizing: border-box; }
+.holocore-board .hcm-stage {
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+  background: #000;
+}
+.holocore-board .hcm-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.holocore-board .hcm-scene:active { cursor: grabbing; }
+.holocore-board .hcm-root :focus-visible,
+.holocore-board .hcb-views button:focus-visible { outline: 2px solid #54dfff; outline-offset: -2px; }
+.holocore-board .hcm-pulses, .holocore-board .hcm-caption, .holocore-board .hcm-tip,
+.holocore-board .hcm-hint { pointer-events: none; }
+.holocore-board .hcm-caption { position: absolute; top: 18px; left: 22px; width: 64%; text-shadow: 0 1px 4px #000; }
+.holocore-board .hcm-eyebrow, .holocore-board .hcm-list-title {
+  font: 600 10px/1.6 Consolas, monospace;
+  color: #70d8f9;
+  text-transform: uppercase;
+  letter-spacing: .15em;
+}
+.holocore-board .hcm-heading { font-size: 21px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.holocore-board .hcm-summary, .holocore-board .hcm-hint { color: #9db6ce; font-size: 12px; }
+.holocore-board .hcm-legend:not([hidden]) {
+  display: flex; gap: 6px 15px; flex-wrap: wrap; margin-top: 9px; color: #c3d4e7; font-size: 11px;
+}
+.holocore-board .hcm-legend span::before {
+  content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; box-shadow: 0 0 7px currentColor; margin: 0 6px 1px 0;
+}
+.holocore-board .hcm-guide::before { color: #74e2ff; }
+.holocore-board .hcm-fresh::before { color: #ffce79; }
+.holocore-board .hcm-failure::before { color: #ff8679; }
+.holocore-board .hcm-controls button[aria-pressed=true] { color: #88e5ff; }
+.holocore-board .hcm-hint { position: absolute; right: 20px; bottom: 23px; }
+.holocore-board .hcm-controls {
+  position: absolute; bottom: 14px; left: 14px; display: flex; flex-wrap: wrap; max-width: 95%; padding: 3px;
+  background: #0b1b2cee; border: 1px solid #284257; border-radius: 9px; font-size: 12px;
+}
+.holocore-board .hcm-controls button:nth-child(-n+2) { font-size: 19px; line-height: 17px; }
+.holocore-board .hcm-tip {
+  position: absolute; max-width: min(350px, 88%); max-height: 50%; overflow: hidden;
+  background: #0a1c30fa; border: 1px solid #405f77; padding: 9px 12px; border-radius: 7px;
+  box-shadow: 0 5px 16px #0005; overflow-wrap: anywhere;
+}
+.holocore-board .hcm-panel {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  background: #0b1523; border-left: 1px solid #203447; padding: 16px 14px 0;
+}
+.holocore-board .hcm-detail { overflow: auto; max-height: 42%; flex-shrink: 0; padding-bottom: 14px; overflow-wrap: anywhere; }
+.holocore-board .hcm-detail:empty { display: none; }
+.holocore-board .hcm-panel button.hcm-back { padding: 2px 0; margin-bottom: 12px; color: #87dffe; }
+.holocore-board .hcm-name { font-weight: 550; font-size: 15px; margin: 4px 0; }
+.holocore-board .hcm-meta, .holocore-board .hcm-sub { font-size: 12px; color: #99aec4; }
+.holocore-board .hcm-panel .hcm-button { margin-top: 10px; border-color: #335369; color: #98e6ff; }
+.holocore-board .hcm-panel .hcm-button + .hcm-button { margin-left: 6px; }
+.holocore-board .hcm-key:not([hidden]) { display: flex; gap: 4px; margin-bottom: 5px; flex-wrap: wrap; }
+.holocore-board .hcm-key button.hcm-event { color: var(--node-color); font-size: 11px; padding: 4px; }
+.holocore-board .hcm-panel input.hcm-search {
+  width: 100%; height: 35px; flex-shrink: 0; font: inherit; padding: 0 10px; color: #eff9ff;
+  border: 1px solid #2c4359; border-radius: 7px; background: #06101c;
+}
+.holocore-board .hcm-search::placeholder { color: #91a7bc; }
+.holocore-board .hcm-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 12px 0; }
+.holocore-board .hcm-panel button.hcm-filter {
+  display: flex; gap: 7px; padding: 6px 4px; justify-content: flex-start; align-items: center; font-size: 12px;
+}
+.holocore-board .hcm-filter::before, .holocore-board .hcm-row::before {
+  content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--node-color);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--node-color) 44%, transparent);
+}
+.holocore-board .hcm-panel button[aria-pressed=true] { border-color: var(--node-color); color: var(--node-color); }
+.holocore-board .hcm-list-title { color: #91a9c2; padding: 6px 0 9px; border-bottom: 1px solid #213348; }
+.holocore-board .hcm-list { overflow: auto; min-height: 0; flex: 1; padding: 4px 0 12px; }
+.holocore-board .hcm-panel button.hcm-row {
+  width: 100%; display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 2px 10px;
+  padding: 9px 5px; text-align: left; white-space: normal; color: #e5effb; line-height: 1.4;
+}
+.holocore-board .hcm-row::before { margin-top: 6px; }
+.holocore-board .hcm-label { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.holocore-board .hcm-sub { grid-column: 2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.holocore-board .hcm-root button:hover, .holocore-board .hcm-panel button:hover { background: #172e42; color: #fff; }
+@container (max-width: 1100px) {
+  .holocore-board .hcm-hint { display: none; }
+}
+.holocore-board .hcb-scroller { container-type: inline-size; }
+@container (max-width: 660px) {
+  .holocore-board .hcm-root { grid-template-columns: 1fr; grid-template-rows: minmax(340px, 55%) minmax(360px, 1fr); min-height: 740px; }
+  .holocore-board .hcm-panel { border-left: 0; border-top: 1px solid #203447; padding-top: 10px; }
+  .holocore-board .hcm-filters { grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); margin: 4px 0; }
+  .holocore-board .hcm-detail { max-height: 35%; }
+  .holocore-board .hcm-caption { top: 8px; left: 12px; }
+  .holocore-board .hcm-heading { font-size: 16px; }
+  .holocore-board .hcm-controls { bottom: 6px; left: 6px; }
+  .holocore-board .hcm-legend:not([hidden]) { gap: 4px 9px; margin-top: 4px; }
+}
