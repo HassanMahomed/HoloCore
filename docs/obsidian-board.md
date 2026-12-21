@@ -16,14 +16,14 @@ If you see **Live unavailable**, the plugin has fallen back to a single snapshot
 
 ## Explore the 3D map
 
-Gold suns are projects, cyan stars are AI sessions, violet stars are memories, and mint stars are files. Projects occupy the inner region of one globe. Sessions sit between their projects and the memories and files on the surface. Select an item to center it and arrange its neighbors around it.
+Gold suns are projects, cyan stars are AI sessions, violet stars are memories, and mint stars are files. The outer stars trace a sphere. Files touched by several sessions appear as larger, brighter junctions. Select a shared file to see which sessions used it.
 
 - **Flow on** repeats curved light trails along recorded links, even when the board is idle. Follow a trail from a project to a session and on to a memory or file. The repetition and speed are illustrative.
 - **New activity** sends a brighter gold signal. Both ends of the link glow together as the signal crosses, then a ring expands at the destination. Coral highlights failures. A snapshot can group multiple actions. When both parts of a route change together, the animation reaches the session before continuing to the affected item.
 - Choose **Flow off** with **Live** enabled to see only new changes. Turn off **Live** and leave **Flow** on to explore a fixed snapshot.
-- **Mesh on** adds a spherical grid, twisting strands and wormholes inspired by Einstein–Rosen bridges. Look for two flared openings joined by a narrow waist on longer links. Busy maps simplify these effects. Select a node to see its connections up close, or turn off the mesh to isolate the trails. The grid and strands add no extra relationships.
+- **Mesh on** draws small, open contours around files. Clusters have faint clouds of dust that move as you orbit. Twisting strands follow recorded links. Longer, prominent routes can form wormholes with two flared openings and a narrow waist. On large maps, the most connected and active routes get priority for detail. Turn the mesh off to isolate the trails. Dust and contours are decorative.
 - **Names** shows detailed labels. The default overview keeps project names visible and reveals other names when you zoom in, filter or focus. The list remains available when labels overlap.
-- Selecting a visible item plays a short wormhole transition. Choose **Pause motion** to navigate without this effect.
+- Select a visible item to follow it into the center. The streaks follow the zoom speed and direction. Moving between items at the same zoom gives a smooth pan. **All activity** returns to your previous overview. Choose **Pause motion** for instant navigation.
 
 - Drag to orbit, Shift-drag to pan, and scroll to zoom. With the canvas focused, use the arrow keys and + or −. **Reset view** or Home restores the camera.
 - Select a star, label, or list entry to center it and see its direct connections. Follow a session to see its files and memories. Choose **All activity** or press Escape on the map to return.

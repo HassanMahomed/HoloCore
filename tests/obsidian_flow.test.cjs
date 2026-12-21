@@ -6,9 +6,56 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../src/holocore/obsidian_plugin/main.js'), 'utf8');
-const { ActivityMap, globeGrid, traceRoute, along } = vm.runInNewContext(source + '\n({ ActivityMap, globeGrid, traceRoute, along })', {
+const { ActivityMap, globeGrid, traceRoute, along, focusCamera, cameraAt } = vm.runInNewContext(source + '\n({ ActivityMap, globeGrid, traceRoute, along, focusCamera, cameraAt })', {
   module: {},
   require: name => name === 'obsidian' ? { ItemView: class {}, Plugin: class {}, PluginSettingTab: class {} } : {},
+});
+
+test('zoom and pan share a clock, and larger changes take longer', () => {
+  const to = { zoom:1.65, panX:0, panY:0 };
+  const move = zoom => focusCamera({ zoom, panX:130, panY:-80 }, to, 640, 0);
+  assert.ok(move(0.55).duration > move(1).duration);
+  for (const z of [0.55, 1, 1.65, 3.2]) {
+    const flight = move(z);
+    const mid = cameraAt(flight, flight.duration/2);
+    assert.ok(Math.abs(mid.zoom-Math.sqrt(z*to.zoom)) < 1e-9);
+    assert.equal(mid.panX,65);
+    assert.equal(mid.panY,-40);
+    assert.equal(cameraAt(flight, 0).zoom, z);
+    assert.equal(cameraAt(flight, flight.duration+1).zoom, to.zoom);
+    if (z === to.zoom) assert.equal(mid.zoom, z);
+  }
+});
+
+test('only files occupy drawn contours and focus removes the selected file contour', () => {
+  const map = Object.create(ActivityMap.prototype);
+  map.setStatus = () => {};
+  map.load({ projects:[{id:'p'}], sessions:[{id:'s'}], files:[{id:'f'},{id:'g'}], memories:[{id:'m'}],
+    links:[{source:'p',target:'s'}, ...['f','g','m'].map(target => ({source:'s',target}))] });
+  map.layout();
+  assert.deepEqual([...map.shown].filter(n => n.tile).map(n => n.id).sort(), ['f','g']);
+  assert.notEqual(map.nodes.get('f').tile, map.nodes.get('g').tile);
+  map.selected = map.nodes.get('f');
+  map.layout();
+  assert.equal([...map.shown].filter(n => n.tile).length, 0);
+});
+
+test('busy maps preserve shared junctions and bound the number of detailed routes', () => {
+  const map = Object.create(ActivityMap.prototype);
+  map.setStatus = () => {};
+  const files = Array.from({length:400}, (_,i) => ({id:'f'+i}));
+  const sessions = Array.from({length:8}, (_,i) => ({id:'s'+i}));
+  map.load({ projects:[{id:'p'}], sessions, files, memories:[],
+    links:[...sessions.map(s => ({source:'p',target:s.id})),
+      ...files.map((f,i) => ({source:'s'+i%8,target:f.id})),
+      ...sessions.slice(1).map(s => ({source:s.id,target:'f0'}))] });
+  map.layout();
+  assert.equal(map.connections.length, 415);
+  assert.equal(map.nodes.get('f0').neighbors.size, 8);
+  assert.equal(map.connections.filter(e => e.primary && e.b.id === 'f0').length, 8);
+  assert.equal(map.connections.filter(e => e.primary).length, 32);
+  assert.equal(map.connections.filter(e => e.strands).length, 120);
+  assert.equal(new Set([...map.shown].filter(n => n.tile).map(n => n.tile)).size, 400);
 });
 
 test('the globe is closed and all mesh points lie on the unit sphere', () => {
@@ -74,6 +121,12 @@ test('curved light trails start and finish at their recorded endpoints', () => {
   assert.equal(along(path,1).x, 200);
   assert.equal(along(path,1).y, 0);
   assert.equal(traceRoute({ a, b:a, phase:0.5 }, project, 20).length, 0);
+  a.x = 100; a.y = -40; b.x = 358; b.y = 64;
+  const moving = traceRoute({ a, b, phase:0.7 }, project, 48).path;
+  assert.equal(moving[0].x, a.x);
+  assert.equal(moving[0].y, a.y);
+  assert.equal(moving.at(-1).x, b.x);
+  assert.equal(moving.at(-1).y, b.y);
 });
 
 test('a file event follows the project to session signal even with reversed link order', () => {
