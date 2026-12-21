@@ -207,12 +207,20 @@ class HoloCoreEngine:
         from .local_models import LocalModelManager
         manager = LocalModelManager(self.router.config.home or self.router.config.state_dir)
         local_model = manager.status(self.router.config.llm)
-        return {"world": str(self.root), "world_id": self.router.world_id, "readiness": readiness, "paths": self.paths(), "integrations": integration_status(self.root), "archive": self.router.archive.health(), "atlas": self.router.atlas.freshness(), "memories": memories, "animus": memories, "local_model": local_model}
+        value = {"world": str(self.root), "world_id": self.router.world_id, "readiness": readiness, "paths": self.paths(), "integrations": integration_status(self.root), "archive": self.router.archive.health(), "atlas": self.router.atlas.freshness(), "memories": memories, "animus": memories, "local_model": local_model}
+        if self.router.config.home is not None:
+            from .chat_homes import pending_question
+            question = pending_question(self.router.config.home, self.root)
+            if question:
+                value["ask_user"] = question
+        return value
     def refresh(self) -> dict:
         graph = self.router.atlas.refresh(); self._cache.clear()
         html = self._write_atlas_views()[0]
         report = self.router.atlas.write_report()
         communities = self.router.atlas.write_community_knowledge()
+        from .file_index import write_file_index
+        write_file_index(self.root, self.router.config)
         return {
             "path": str(self.router.atlas.graph_path), "html": str(html), "report": str(report),
             "community_knowledge": communities, "nodes": len(graph.get("nodes", [])),

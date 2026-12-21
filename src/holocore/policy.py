@@ -80,6 +80,10 @@ check-first, non-recursive route for each request.
 3. Check Code Map freshness before using structural results. HoloCore refreshes a
    missing or stale Code Map once before search; do not trigger a duplicate refresh.
 4. Do not repeat the full bootstrap sequence during the same session.
+5. If HoloCore says the folder is not a HoloCore project yet (an `ask_user` field in
+   status, or a HoloCore note at the start of the session), ask the user once whether to
+   make it one. Run `holocore project add <folder>` on yes and
+   `holocore project decline <folder>` on no. Never register a folder without asking.
 
 ## Retrieval order
 

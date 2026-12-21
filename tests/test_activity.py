@@ -121,6 +121,8 @@ def test_new_client_capture_is_activity_only(tmp_path, isolated_holocore_home, m
     )
     root = tmp_path / "project"
     root.mkdir()
+    from holocore.home import HomeManager
+    HomeManager(isolated_holocore_home).register_world(root, import_archive=False)
     result = capture_hook_run(
         {
             "cwd": str(root),

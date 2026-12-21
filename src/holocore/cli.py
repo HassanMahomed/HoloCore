@@ -12,7 +12,7 @@ from .archive_promote import promote_sources
 from .archive_source import sync_archive_source
 from .config import Config
 from .engine import HoloCoreEngine
-from .home import HomeManager
+from .home import HomeError, HomeManager
 from .layout import format_paths, world_paths
 from .lifecycle import installation_check, sync_all, uninstall_tool, update_install
 from .memories import MemoryStore
@@ -220,11 +220,10 @@ def main() -> int:
     plugin_sub.add_parser("vaults", help="List Obsidian vaults on this computer and whether the plugin is installed")
     plugin_sub.add_parser("install", help="Install the plugin into a vault").add_argument("--vault", required=True)
     plugin_sub.add_parser("uninstall", help="Remove the plugin from a vault").add_argument("--vault", required=True)
-    folders = sub.add_parser("project-folders", help="Folders whose subfolders are projects, registered automatically when an AI app works in them")
-    folders_sub = folders.add_subparsers(dest="folders_command", required=True)
-    folders_sub.add_parser("list", help="Show the project folders")
-    folders_sub.add_parser("add", help="Add a project folder, such as C:\\Projects").add_argument("path")
-    folders_sub.add_parser("remove", help="Stop treating a folder as a project folder").add_argument("path")
+    project = sub.add_parser("project", help="Answer HoloCore's question about making a folder a project")
+    project_sub = project.add_subparsers(dest="project_command", required=True)
+    project_sub.add_parser("add", help="Make a folder a HoloCore project (nothing is written inside it)").add_argument("path")
+    project_sub.add_parser("decline", help="Don't make this folder a project, and don't ask again").add_argument("path")
     watch = sub.add_parser("watch", help="Automatically refresh every World and the Obsidian vault")
     watch.add_argument("--home", help="Shared HoloCore Home directory")
     watch.add_argument("--interval", type=float, default=30.0, help="Polling interval in seconds (default: 30)")
@@ -581,21 +580,15 @@ def main() -> int:
             return 1
         print(json.dumps(value, indent=2, default=str))
         return 0
-    if args.command == "project-folders":
-        from .project_roots import project_folders, save_project_folders
+    if args.command == "project":
+        from .chat_homes import decline_project, make_project
         home = HomeManager().home
-        current = project_folders(home)
-        if args.folders_command != "list":
-            path = Path(args.path).expanduser().resolve()
-            if args.folders_command == "add":
-                if not path.is_dir():
-                    print(f"HoloCore: {path} is not a folder", file=sys.stderr)
-                    return 1
-                current = save_project_folders(home, [*current, path])
-            else:
-                current = save_project_folders(home, [item for item in current
-                                                      if os.path.normcase(str(item)) != os.path.normcase(str(path))])
-        print(json.dumps({"project_folders": [str(item) for item in current]}, indent=2))
+        try:
+            value = (make_project if args.project_command == "add" else decline_project)(home, Path(args.path))
+        except (HomeError, NotADirectoryError) as exc:
+            print(f"HoloCore: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(value, indent=2, default=str))
         return 0
     if args.command == "watch":
         from .obsidian_watch import (

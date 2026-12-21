@@ -236,3 +236,48 @@ def test_watch_cli_streams_after_database_creation_and_stops_on_eof(tmp_path, mo
             if process.poll() is None:
                 process.kill()
             reader.join(timeout=5)
+
+
+def test_opened_project_shows_every_mapped_file_and_lists_them_in_the_home(tmp_path, monkeypatch):
+    from holocore.config import Config
+    from holocore.file_index import write_file_index
+    manager, root, world, database = _home(tmp_path, monkeypatch)
+    storage = Path(manager.list_worlds()["worlds"][0]["storage"])
+    graph = manager.code_map(storage) / "graph.json"
+    graph.write_text(json.dumps({"nodes": [{"id": f"file:{name}", "kind": "file", "label": name, "source_file": name}
+                                           for name in ("a.py", "b.py", "docs/c.md")], "links": []}), encoding="utf-8")
+    _session(ActivityLedger(database), world, root, "s1", tmp_path / "t.jsonl", files=("a.py",))
+
+    board = build_board(manager.home, project=world, days=None)
+    files = {item["label"]: item for item in board["files"]}
+    assert files["a.py"]["touches"] > 0 and not files["a.py"].get("mapped")
+    assert files["b.py"]["mapped"] and files["c.md"]["path"] == str(root / "docs" / "c.md")
+    assert board["mapped_files"] == {"shown": 2, "total": 2}
+    assert not any(item.get("mapped") for item in build_board(manager.home, days=None)["files"])  # Only when opened.
+
+    index = write_file_index(root, Config.load(storage / "world.json", root=root))
+    text = index.read_text(encoding="utf-8")
+    assert index.parent == storage and list(root.iterdir()) == []  # Listed in the Home, nothing in the project.
+    assert "3 files · 1 touched by AI sessions" in text and "| [a.py](file:///" in text
+    assert text.index("## Not touched yet") < text.index(f"[{Path('docs', 'c.md')}](")
+
+
+def test_board_lists_every_home_grouped_by_kind_even_without_sessions(tmp_path, monkeypatch):
+    manager, root, world, database = _home(tmp_path, monkeypatch)
+    quiet = tmp_path / "quiet-project"
+    reports = tmp_path / "Reports"
+    topic = manager.storage_container("topic") / "Send Mail"
+    for folder in (quiet, reports, topic):
+        folder.mkdir(parents=True)
+    manager.register_world(quiet, import_archive=False)
+    manager.register_world(reports, import_archive=False, kind="workspace")
+    manager.register_world(topic, import_archive=False, kind="topic")
+    _session(ActivityLedger(database), world, root, "s1", tmp_path / "s.jsonl")
+
+    board = build_board(manager.home, days=7)
+    assert [(item["name"], item["kind"], item["sessions"]) for item in board["projects"]] == [
+        ("project", "project", 1), ("quiet-project", "project", 0),
+        ("Reports", "workspace", 0), ("Send Mail", "topic", 0)]
+    assert [item["kind"] for item in board["project_choices"]] == ["project", "project", "workspace", "topic"]
+    only = build_board(manager.home, project="Reports", days=7)
+    assert [item["name"] for item in only["projects"]] == ["Reports"]

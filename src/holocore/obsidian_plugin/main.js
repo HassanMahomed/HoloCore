@@ -15,6 +15,13 @@ const COLUMNS = [
   { key: 'memories', title: 'Memories', empty: 'No memories linked to these sessions' },
 ];
 const NAMES = { auto: 'Names: auto', all: 'Names: all', off: 'Names: off' };
+// A home is a code or work project, a folder of documents, or a group of general chats.
+const KINDS = {
+  project: { label: 'Project', group: 'Projects', color: '#ffb45c' },
+  workspace: { label: 'Document workspace', group: 'Workspaces', color: '#ff8fc7' },
+  topic: { label: 'Topic', group: 'Topics', color: '#c9d4e5' },
+};
+const kindOf = item => KINDS[item?.kind] ? item.kind : 'project';
 
 // Files belong to their project directly; the sessions that touched them come second.
 function withProjectFiles(data) {
@@ -56,6 +63,7 @@ function plural(count, word, many = `${word}s`) {
 }
 
 function fileSummary(item) {
+  if (item.mapped) return 'In the Code Map · no AI session has touched it';
   if (item.reads == null) return plural(item.touches, 'recorded touch', 'recorded touches');
   return [item.edits && plural(item.edits, 'edit'), item.reads && plural(item.reads, 'read'),
     item.failed && item.failed + ' failed', item.other && item.other + ' other',
@@ -304,8 +312,11 @@ class BoardView extends ItemView {
     const select = this.projectSelect;
     select.empty();
     select.createEl('option', { text: 'All projects', value: '' });
+    const groups = new Map();
     for (const choice of data.project_choices || []) {
-      const option = select.createEl('option', { text: choice.name, value: choice.id });
+      const kind = kindOf(choice);
+      if (!groups.has(kind)) groups.set(kind, select.createEl('optgroup', { attr: { label: KINDS[kind].group } }));
+      const option = groups.get(kind).createEl('option', { text: choice.name, value: choice.id });
       if (choice.id === this.plugin.settings.project) option.selected = true;
     }
 
@@ -328,6 +339,8 @@ class BoardView extends ItemView {
     if (this.plugin.settings.view === 'map') {
       this.map = new ActivityMap(this.scroller, data, {
         open: path => this.openFile(path),
+        openProject: id => this.changeFilter({ project: id }),
+        current: this.plugin.settings.project,
         motion: this.plugin.settings.motion,
         flow: this.plugin.settings.flow,
         names: this.plugin.settings.names,
@@ -402,8 +415,15 @@ class BoardView extends ItemView {
   }
 
   projectsCard(column, item) {
-    const card = this.card(column, item, 'hcb-project');
-    card.createDiv({ cls: 'hcb-card-title', text: item.name });
+    const kind = kindOf(item);
+    const card = this.card(column, item, `hcb-project is-${kind}`);
+    const top = card.createDiv({ cls: 'hcb-row' });
+    top.createSpan({ cls: 'hcb-card-title', text: item.name });
+    if (this.plugin.settings.project !== item.project) {
+      const open = top.createEl('button', { cls: 'hcb-open', text: 'Open', attr: { 'aria-label': `Open ${item.name}` } });
+      open.onclick = (event) => { event.stopPropagation(); this.changeFilter({ project: item.project }); };
+    }
+    if (kind !== 'project') card.createSpan({ cls: 'hcb-kind', text: KINDS[kind].label });
     card.createDiv({ cls: 'hcb-meta', text: `${plural(item.sessions, 'session')} here · ${item.all_sessions} recorded in total` });
     if (item.root) {
       const path = card.createDiv({ cls: 'hcb-path', text: item.root });
@@ -440,7 +460,7 @@ class BoardView extends ItemView {
   }
 
   filesCard(column, item) {
-    const card = this.card(column, item, 'hcb-file');
+    const card = this.card(column, item, item.mapped ? 'hcb-file is-untouched' : 'hcb-file');
     const top = card.createDiv({ cls: 'hcb-row' });
     top.createSpan({ cls: 'hcb-card-title', text: item.label });
     const open = top.createEl('button', { cls: 'hcb-open', text: 'Open', attr: { 'aria-label': `Open ${item.label}` } });
@@ -845,7 +865,9 @@ class ActivityMap {
     for (const type of Object.keys(MAP_TYPES)) {
       for (const item of data[type]) {
         const title = mapTitle(type, item);
-        this.nodes.set(item.id, { ...MAP_TYPES[type], type, item, id: item.id, title, neighbors: new Set(), activity: new Map(),
+        const style = type === 'projects' ? { ...MAP_TYPES[type], name: KINDS[kindOf(item)].label, color: KINDS[kindOf(item)].color }
+          : MAP_TYPES[type];
+        this.nodes.set(item.id, { ...style, type, item, id: item.id, title, neighbors: new Set(), activity: new Map(),
           search: [title, item.path, item.project, item.kind, item.model, item.status,
             type === 'files' ? fileSummary(item) : ''].join(' ').toLowerCase() });
       }
@@ -1039,12 +1061,12 @@ class ActivityMap {
     this.tip.hidden = true;
     if (node) {
       mapButton(this.detail, '← All activity', () => this.focus(null), 'back');
-      const kind = mapElement(this.detail, 'div', 'eyebrow', node.item.kind || node.name);
+      const kind = mapElement(this.detail, 'div', 'eyebrow', node.type === 'projects' ? node.name : node.item.kind || node.name);
       kind.style.color = node.color;
       mapElement(this.detail, 'div', 'name', node.title);
       const item = node.item;
       const meta = {
-        projects: [item.root, plural(item.sessions, 'session') + ' shown'],
+        projects: [item.root, plural(item.sessions, 'session') + ' shown', plural(item.all_sessions || 0, 'session') + ' in total'],
         sessions: [item.project, item.status, item.model, ago(item.updated_at), plural(item.actions, 'action')],
         memories: [item.project, ago(item.created_at)],
         files: [item.path, fileSummary(item), ago(item.latest)],
@@ -1053,6 +1075,9 @@ class ActivityMap {
       mapElement(this.detail, 'div', 'meta', description);
       if (node.type === 'files' && item.path) {
         mapButton(this.detail, 'Open file', () => this.actions.open(item.path));
+      }
+      if (node.type === 'projects' && this.actions.openProject && this.actions.current !== item.project) {
+        mapButton(this.detail, 'Open ' + KINDS[kindOf(item)].label.toLowerCase(), () => this.actions.openProject(item.project));
       }
       const copy = mapButton(this.detail, 'Copy context', async () => {
         const lines = [node.name + ' · ' + node.title, description];
@@ -1451,7 +1476,9 @@ class ActivityMap {
   drawNode(ctx, node) {
     const { x, y, color, r } = node;
     const hub = node.type === 'projects' || node === this.selected;
-    ctx.globalAlpha = node.fade*(node.dim ? 0.14 : Math.min(1, node.scale));
+    // Files no session touched are present but quiet: they come from the Code Map, not from activity.
+    const quiet = node.item?.mapped && node !== this.selected ? 0.45 : 1;
+    ctx.globalAlpha = node.fade*quiet*(node.dim ? 0.14 : Math.min(1, node.scale));
     if (hub) {
       const radius = r*0.4;
       this.glow(ctx,x,y,r*3.3,color,0.5);

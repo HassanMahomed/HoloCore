@@ -33,6 +33,8 @@ def _source_fingerprint(home: Path) -> str:
         for world in worlds:
             if not isinstance(world, dict) or not isinstance(world.get("root"), str):
                 continue
+            if world.get("kind", "project") != "project":
+                continue  # Workspace documents and Topic chats do not drive a refresh.
             root = Path(world["root"]).expanduser()
             if not root.is_dir():
                 continue

@@ -73,6 +73,27 @@ def _home_service(tmp_path, monkeypatch):
     return DesktopService(root, manager.home)
 
 
+def _snapshot(folder: Path) -> list[str]:
+    return sorted(str(path.relative_to(folder)) for path in folder.rglob("*"))
+
+
+def test_make_project_registers_a_folder_without_writing_inside_it(tmp_path, monkeypatch):
+    service = _home_service(tmp_path, monkeypatch)
+    monkeypatch.setattr("holocore.project_roots._system_areas", lambda: [])
+    folder = tmp_path / "Projects" / "Budget"
+    (folder / "src").mkdir(parents=True)
+    (folder / "src" / "app.py").write_text("def total():\n    return 1\n", encoding="utf-8")
+    before = _snapshot(folder)
+    report = service.make_project(folder)
+    assert report["world"]["root"] == str(folder.resolve()) and "error" not in report["code_map"]
+    assert str(folder.resolve()) in [row["root"] for row in service.projects()]
+    assert DesktopService(folder, service.config.home).config.atlas_graph.is_file()
+    assert "app.py" in Path(report["files"]).read_text(encoding="utf-8")
+    assert _snapshot(folder) == before
+    with pytest.raises(Exception, match="system, temporary or hidden"):
+        service.make_project(tmp_path / "Projects" / ".cache")
+
+
 def test_note_and_activity_labels_prefer_readable_text(tmp_path):
     memory = tmp_path / "2026-11-08-abc123.md"
     memory.write_text("---\ntype: note\n---\n# Conversation memory\n\n## Summary\n- Chose SQLite backups\n", encoding="utf-8")

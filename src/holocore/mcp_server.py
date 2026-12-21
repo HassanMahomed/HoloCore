@@ -46,6 +46,8 @@ TOOLS = [
     _tool("holocore_ingest_chat", "Store raw chat and distill summary/facts", {"messages": {"type": "array"}, "sector": {"type": "string"}, "instructions": {"type": "string"}}, ["messages"]),
     _tool("holocore_home", "Show the selected HoloCore Home and knowledge vault"),
     _tool("holocore_worlds", "List projects registered with the shared HoloCore Home"),
+    _tool("holocore_project_add", "Make a folder a HoloCore project after the user said yes. Nothing is written inside the folder.", {"path": {"type": "string", "description": "Folder to register; defaults to the active folder"}}),
+    _tool("holocore_project_decline", "Record that the user doesn't want this folder as a HoloCore project, so they aren't asked again", {"path": {"type": "string", "description": "Folder the user declined; defaults to the active folder"}}),
     _tool("holocore_global_graph", "Build one Code Map across registered projects", {"output": {"type": "string"}}),
     _tool("holocore_setup", "Register this project and connect supported AI clients. Ask the user to choose the shared HoloCore Home location first.", {"home": {"type": "string", "description": "User-chosen shared HoloCore Home directory"}}, ["home"]),
     _tool("holocore_sync_all", "Reconcile every registered project after an upgrade", {"regenerate": {"type": "boolean", "description": "Regenerate integrations with current plain-language names"}}),
@@ -161,6 +163,10 @@ def call(engine: HoloCoreEngine, name: str, args: dict):
     if name == "holocore_home":
         manager = HomeManager(); return {"home": str(manager.home), "archive": str(manager.archive), "worlds_file": str(manager.worlds_path)}
     if name == "holocore_worlds": return HomeManager().list_worlds()
+    if name in {"holocore_project_add", "holocore_project_decline"}:
+        from .chat_homes import decline_project, make_project
+        folder = Path(args.get("path") or engine.root)
+        return (make_project if name == "holocore_project_add" else decline_project)(HomeManager().home, folder)
     if name == "holocore_global_graph":
         from .global_graph import build_global_graph
         manager = HomeManager(); output = args.get("output") or str(manager.home / "global-graph" / "graph.json")

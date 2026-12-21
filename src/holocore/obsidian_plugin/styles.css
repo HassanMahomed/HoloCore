@@ -125,9 +125,14 @@
 }
 .holocore-board .hcb-card:hover { background: var(--hcb-panel-hover); border-color: #4c4566; }
 .holocore-board .hcb-project { border-left-color: var(--hcb-plum); }
+.holocore-board .hcb-project.is-workspace { border-left-color: #ff8fc7; }
+.holocore-board .hcb-project.is-topic { border-left-color: #c9d4e5; }
+.holocore-board .hcb-project.is-workspace .hcb-kind { background: #ff8fc722; color: #ffb3da; }
+.holocore-board .hcb-project.is-topic .hcb-kind { background: #c9d4e51f; color: #dde5f0; }
 .holocore-board .hcb-session { border-left-color: var(--hcb-rust); }
 .holocore-board .hcb-memory { border-left-color: var(--hcb-copper); }
 .holocore-board .hcb-file { border-left-color: var(--hcb-amber); }
+.holocore-board .hcb-file.is-untouched { opacity: 0.6; border-left-style: dashed; }
 .holocore-board .has-selection .hcb-card { opacity: 0.32; }
 .holocore-board .has-selection .hcb-card.is-related { opacity: 1; }
 .holocore-board .has-selection .hcb-card.is-selected {
@@ -138,7 +143,6 @@
 
 .holocore-board .hcb-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-width: 0; }
 .holocore-board .hcb-card-title { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
-.holocore-board .hcb-project .hcb-card-title { margin-bottom: 4px; }
 .holocore-board .hcb-card-text {
   font-size: 13px;
   line-height: 1.42;

@@ -6,6 +6,7 @@ here comes from a recorded relationship in the Memories database; nothing is inf
 from __future__ import annotations
 
 import json
+import os
 import re
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
@@ -14,12 +15,13 @@ from threading import Event
 
 from .desktop_service import _read_only, _rows, activity_label, is_noise
 from .folder_layout import HomeLayout
-from .home import HomeManager
+from .home import HomeManager, world_kind
 
 FORMAT = "holocore-board"
 FORMAT_VERSION = 1
 MEMORIES_PER_SESSION = 4
 MEMORIES_PER_PROJECT = 3
+MAPPED_FILES_LIMIT = 500  # Untouched Code Map files shown for one opened project.
 _TAG = re.compile(r"<[a-z][a-z0-9_-]*>", re.IGNORECASE)
 
 
@@ -223,7 +225,15 @@ def build_board(home: str | Path | None = None, *, project: str | None = None, d
             links.append({"source": session["id"], "target": key, "latest": row["latest"], **counts})
         session.pop("cwd")
 
-    shown = {session["project"] for session in sessions} | ({project} if project else set())
+    # An opened project shows every file in its Code Map, not only the files sessions touched.
+    mapped_total = 0
+    if project in by_id and world_kind(by_id[project]) == "project":
+        mapped, mapped_total = _mapped_files(manager, by_id[project], files)
+        files.update(mapped)
+
+    # Every registered home is listed, even without sessions in the window, so a
+    # project can be opened before an AI app has worked in it.
+    shown = {project} if project else set(by_id) | {session["project"] for session in sessions}
     seen = {item["id"] for item in memories}
     for owner in sorted(shown):
         sql = ("SELECT id, content, created_at, json_extract(metadata, '$.memory_kind') AS kind FROM shards "
@@ -238,15 +248,43 @@ def build_board(home: str | Path | None = None, *, project: str | None = None, d
     counts = {row[0]: row[1] for row in _rows(database, "SELECT project_id, COUNT(*) FROM agent_runs "
                                               "WHERE parent_run_id IS NULL GROUP BY project_id")}
     projects = []
-    for owner in sorted(shown, key=lambda item: str(by_id.get(item, {}).get("name") or item).casefold()):
+    order = {"project": 0, "workspace": 1, "topic": 2}
+    sort_key = lambda item: (order[world_kind(by_id.get(item, {}))], str(by_id.get(item, {}).get("name") or item).casefold())
+    for owner in sorted(shown, key=sort_key):
         row = by_id.get(owner, {})
         projects.append({"id": f"project:{owner}", "project": owner, "name": str(row.get("name") or owner),
+                         "kind": world_kind(row),
                          "root": str(row.get("root") or ""), "registered": owner in by_id,
                          "sessions": sum(1 for item in sessions if item["project"] == owner),
                          "all_sessions": counts.get(owner, 0)})
     return {"format": FORMAT, "version": FORMAT_VERSION, "generated_at": datetime.now(timezone.utc).isoformat(),
             "home": str(manager.home), "database_found": database.is_file(),
             "filters": {"project": project, "days": days, "limit": limit, "hide_noise": hide_noise},
-            "project_choices": [{"id": str(row["id"]), "name": str(row.get("name") or row["id"])} for row in worlds],
+            "project_choices": [{"id": str(row["id"]), "name": str(row.get("name") or row["id"]), "kind": world_kind(row)}
+                                for row in sorted(worlds, key=lambda row: sort_key(str(row["id"])))],
             "unregistered_sessions": unregistered, "projects": projects, "sessions": sessions, "memories": memories,
-            "files": sorted(files.values(), key=lambda item: -item["touches"]), "links": links}
+            "files": sorted(files.values(), key=lambda item: (-item["touches"], item["label"].casefold())),
+            "mapped_files": {"shown": sum(1 for item in files.values() if not item["touches"]), "total": mapped_total},
+            "links": links}
+
+
+def _mapped_files(manager: HomeManager, world: dict, touched: dict) -> tuple[dict, int]:
+    """Files in a project's Code Map that no shown session touched, up to MAPPED_FILES_LIMIT."""
+    root = PureWindowsPath(str(world.get("root") or ""))
+    graph = manager.code_map(Path(str(world.get("storage") or manager.projects / str(world["id"])))) / "graph.json"
+    try:
+        nodes = json.loads(graph.read_text(encoding="utf-8")).get("nodes", [])
+    except (OSError, ValueError):
+        return {}, 0
+    seen = {os.path.normcase(str(item["path"])) for item in touched.values()}
+    found = {}
+    sources = sorted({str(node.get("source_file") or "") for node in nodes if node.get("kind") == "file"} - {""},
+                     key=str.casefold)
+    for source in sources:
+        path = str(root / source) if not PureWindowsPath(source).is_absolute() else source
+        if os.path.normcase(path) in seen:
+            continue
+        key = f"file:map:{world['id']}:{source}"
+        found[key] = {"id": key, "project": str(world["id"]), "label": PureWindowsPath(source).name, "uri": source,
+                      "path": path, "touches": 0, "mapped": True}
+    return dict(list(found.items())[:MAPPED_FILES_LIMIT]), len(found)

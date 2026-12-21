@@ -206,3 +206,15 @@ test('names can be switched off entirely', () => {
   map.labelNodes(ctx, [{ type:'projects', title:'HoloCore', x:50, y:50, r:9, fade:1 }]);
   assert.equal(drawn, 0);
 });
+
+test('homes are coloured and named by kind on the globe', () => {
+  const map = Object.create(ActivityMap.prototype);
+  map.load({ projects:[{ id:'project:a', project:'a', kind:'project' }, { id:'project:r', project:'r', kind:'workspace' },
+    { id:'project:t', project:'t', kind:'topic' }, { id:'project:old', project:'old' }],
+    sessions:[], files:[], memories:[], links:[] });
+  const style = id => [map.nodes.get(id).name, map.nodes.get(id).color];
+  assert.deepEqual([...style('project:a')], ['Project', '#ffb45c']);
+  assert.deepEqual([...style('project:r')], ['Document workspace', '#ff8fc7']);
+  assert.deepEqual([...style('project:t')], ['Topic', '#c9d4e5']);
+  assert.deepEqual([...style('project:old')], ['Project', '#ffb45c']);
+});

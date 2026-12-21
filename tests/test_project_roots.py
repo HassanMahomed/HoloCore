@@ -7,7 +7,9 @@ import pytest
 from holocore.capture_hook import run as capture_hook_run
 from holocore.engine import HoloCoreEngine
 from holocore.home import HomeManager
-from holocore.project_roots import project_root, save_project_folders
+from holocore.capture_hook import hook_response
+from holocore.chat_homes import decline_project, make_project, pending_question
+from holocore.project_roots import project_root
 
 
 @pytest.fixture
@@ -21,14 +23,6 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: user))
     monkeypatch.setattr("holocore.capture_hook.maybe_check", lambda *args, **kwargs: None)
     return tmp_path
-
-
-def test_a_subfolder_of_a_project_folder_is_the_project(machine, isolated_holocore_home):
-    projects = machine / "Projects"
-    (projects / "Aramco" / "docs" / "drafts").mkdir(parents=True)
-    save_project_folders(isolated_holocore_home, [projects])
-    assert project_root(projects / "Aramco" / "docs" / "drafts", isolated_holocore_home) == projects / "Aramco"
-    assert project_root(projects, isolated_holocore_home) is None
 
 
 def test_git_repositories_are_projects_but_hidden_worktrees_are_not(machine):
@@ -55,33 +49,44 @@ def _hook(cwd: Path) -> dict:
                              "prompt": "Remember that the parking model uses hourly bands."}, "claude")
 
 
-def test_hook_registers_an_unregistered_project(machine, isolated_holocore_home, monkeypatch):
+def _event(cwd: Path, event: str, client: str = "claude", session: str = "s1") -> dict:
+    return capture_hook_run({"cwd": str(cwd), "hook_event_name": event, "session_id": session,
+                             "prompt": "Remember that the parking model uses hourly bands."}, client)
+
+
+def test_hook_asks_once_and_never_registers_a_folder_itself(machine, isolated_holocore_home, monkeypatch):
     monkeypatch.setattr(HoloCoreEngine, "sync_inbox", lambda self: {"synced": True})
     monkeypatch.setattr(HoloCoreEngine, "ensure_atlas", lambda self: {"refreshed": False})
-    projects = machine / "Projects"
-    (projects / "Aramco" / "notes").mkdir(parents=True)
-    save_project_folders(isolated_holocore_home, [projects])
-    result = _hook(projects / "Aramco" / "notes")
-    assert result["captured"] is True
+    repo = machine / "code" / "Aramco"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "notes.md").write_text("# Notes", encoding="utf-8")
+    first = _event(repo, "SessionStart")
+    assert str(repo) in first["ask"] and "holocore project add" in first["ask"]
+    assert hook_response(first, {"hook_event_name": "SessionStart"}, "claude") == {
+        "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": first["ask"]}}
+    assert "ask" not in _event(repo, "UserPromptSubmit", session="s2")  # Asked once, not every session.
+    assert HomeManager(isolated_holocore_home).list_worlds()["worlds"] == []
+    assert str(repo) in pending_question(isolated_holocore_home, repo)  # `holocore status` still shows it until answered.
+
+    make_project(isolated_holocore_home, repo)
+    assert pending_question(isolated_holocore_home, repo) == ""
+    assert _event(repo, "Stop", session="s3")["captured"] is True
+    assert sorted(path.name for path in repo.iterdir()) == [".git", "notes.md"]  # Nothing written inside the folder.
+
+
+def test_declined_folders_are_not_asked_again(machine, isolated_holocore_home):
+    folder = machine / "Documents" / "Budget"
+    folder.mkdir(parents=True)
+    assert "ask" not in _event(folder, "SessionStart")  # An empty folder isn't offered.
+    (folder / "budget.xlsx").write_bytes(b"x")
+    assert "ask" not in _event(folder, "stop", client="cursor", session="c1")  # Cursor's hooks can't pass it on.
+    assert "ask" not in _event(folder, "Stop", session="s2")  # Nor can a Stop hook.
+    assert "ask" in _event(folder, "UserPromptSubmit", session="s3")
+    decline_project(isolated_holocore_home, folder)
+    assert pending_question(isolated_holocore_home, folder) == ""
+    assert hook_response(_event(folder, "SessionStart", session="s4"), {}, "claude") is None
     worlds = HomeManager(isolated_holocore_home).list_worlds()["worlds"]
-    assert [(w["id"], Path(w["root"])) for w in worlds] == [("Aramco", projects / "Aramco")]
-    assert (isolated_holocore_home / "Projects" / "Aramco" / "world.json").is_file()
-
-
-def test_hook_files_other_folders_under_unsorted_without_a_code_map(machine, isolated_holocore_home, monkeypatch):
-    def forbidden(self):
-        raise AssertionError("no Inbox or Code Map for a folder that is not a project")
-    monkeypatch.setattr(HoloCoreEngine, "sync_inbox", forbidden)
-    monkeypatch.setattr(HoloCoreEngine, "ensure_atlas", forbidden)
-    system = machine / "Windows" / "System32"
-    result = _hook(system)
-    assert result["captured"] is True
-    assert result["atlas"] == {"refreshed": False, "reason": "not-a-project"}
-    projects = isolated_holocore_home / "Projects"
-    assert sorted(p.name for p in projects.iterdir()) == ["Unsorted"]
-    assert not (system / ".holocore").exists()
-    assert HomeManager(isolated_holocore_home).list_worlds()["count"] == 0
-
+    assert [w.get("kind") for w in worlds] == ["topic"]  # The chat went to a topic; the folder never became a project.
 
 def test_hook_uses_the_innermost_registered_project(machine, isolated_holocore_home, monkeypatch):
     monkeypatch.setattr(HoloCoreEngine, "sync_inbox", lambda self: {"synced": True})
