@@ -206,6 +206,8 @@ def main() -> int:
     board.add_argument("--days", type=int, default=7, help="Sessions active in the last N days (0 = all time)")
     board.add_argument("--limit", type=int, default=30, help="Most recent sessions to include")
     board.add_argument("--show-noise", action="store_true", help="Include short or mechanical memory fragments")
+    board.add_argument("--watch", action="store_true", help="Stream changed board snapshots as UTF-8 JSON lines")
+    board.add_argument("--stop-on-eof", action="store_true", help=argparse.SUPPRESS)
     obsidian_plugin = sub.add_parser("obsidian-plugin", help="Install or remove the HoloCore board plugin in Obsidian vaults")
     plugin_sub = obsidian_plugin.add_subparsers(dest="plugin_command", required=True)
     plugin_sub.add_parser("vaults", help="List Obsidian vaults on this computer and whether the plugin is installed")
@@ -250,6 +252,9 @@ def main() -> int:
     cleanup = sub.add_parser("cleanup", help="Safely remove legacy HoloCore files from this project")
     cleanup.add_argument("--apply", action="store_true", help="Actually remove verified legacy artifacts")
     search = sub.add_parser("search"); search.add_argument("query"); search.add_argument("--world")
+    context = sub.add_parser("context", help="Collect a compact, cited brief for the active project.")
+    context.add_argument("query")
+    context.add_argument("--max-chars", type=int, default=1600, help="Evidence budget including citations (256–12000).")
     research = sub.add_parser("research", help="Build a scoped research evidence brief"); research.add_argument("question"); research.add_argument("--sector")
     architecture = sub.add_parser("architecture", help="Build a scoped architecture evidence brief"); architecture.add_argument("question"); architecture.add_argument("--sector")
     sub.add_parser("code-map-refresh", aliases=["atlas-refresh"], help="Refresh the project Code Map")
@@ -489,9 +494,28 @@ def main() -> int:
         print(json.dumps(value, indent=2, default=str) if args.json else f"Obsidian vault written to {value['path']}")
         return 0
     if args.command == "board":
-        from .board import build_board
-        value = build_board(args.home, project=args.project, days=args.days or None, limit=args.limit,
-                            hide_noise=not args.show_noise)
+        from .board import build_board, stream_board
+        options = dict(project=args.project, days=args.days or None, limit=args.limit, hide_noise=not args.show_noise)
+        if args.watch:
+            from threading import Event, Thread
+            stop = Event()
+            if args.stop_on_eof:
+                # Obsidian owns the pipe. EOF also covers a crash of the parent process.
+                def wait_for_close():
+                    try:
+                        while os.read(0, 1):
+                            pass
+                    finally:
+                        stop.set()
+                Thread(target=wait_for_close, daemon=True).start()
+            try:
+                for value in stream_board(args.home, stop=stop, **options):
+                    sys.stdout.buffer.write((json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8"))
+                    sys.stdout.buffer.flush()
+            except (BrokenPipeError, KeyboardInterrupt):
+                stop.set()
+            return 0
+        value = build_board(args.home, **options)
         # Always UTF-8: the Obsidian plugin decodes it so, and a Windows pipe defaults to the ANSI code page.
         sys.stdout.flush()
         sys.stdout.buffer.write((json.dumps(value, ensure_ascii=False, default=str) + "\n").encode("utf-8"))
@@ -611,6 +635,11 @@ def main() -> int:
     elif args.command == "connect": value = engine.connect(platforms=_selected_platforms(args.platform, args.yes or args.json), home=_selected_home(args.home))
     elif args.command in {"status", "doctor"}: value = engine.status()
     elif args.command == "search": value = [r.__dict__ for r in engine.search(args.query, args.world)]
+    elif args.command == "context":
+        try:
+            value = engine.context(args.query, args.max_chars)
+        except ValueError as exc:
+            parser.error(str(exc))
     elif args.command in {"research", "architecture"}:
         from .guided_workflows import run_guided_workflow
         value = run_guided_workflow(root, kind=args.command, question=args.question, sector=args.sector)

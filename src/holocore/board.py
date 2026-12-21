@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PureWindowsPath
+from threading import Event
 
-from .desktop_service import _rows, activity_label, is_noise
+from .desktop_service import _read_only, _rows, activity_label, is_noise
 from .folder_layout import HomeLayout
 from .home import HomeManager
 
@@ -19,6 +21,43 @@ FORMAT_VERSION = 1
 MEMORIES_PER_SESSION = 4
 MEMORIES_PER_PROJECT = 3
 _TAG = re.compile(r"<[a-z][a-z0-9_-]*>", re.IGNORECASE)
+
+
+def _stamp(path: Path):
+    try:
+        info = path.stat()
+        return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+    except FileNotFoundError:
+        return None
+
+
+def stream_board(home=None, *, stop: Event, interval: float = 1, **filters):
+    """Yield an initial snapshot and coalesced changes. Never hold a read transaction while idle."""
+    manager = HomeManager(home)
+    database = HomeLayout(manager.home).memories / "animus.db"
+    previous = revision = identity = connection = None
+    with ExitStack() as stack:
+        while not stop.is_set():
+            info = _stamp(database)
+            current = info and info[:2]
+            if current != identity:
+                stack.close()
+                connection = _read_only(database) if current else None
+                if connection is not None:
+                    stack.callback(connection.close)
+                identity = current if connection is not None else None
+            # data_version detects commits even while SQLite writes to the WAL.
+            version = connection.execute("PRAGMA data_version").fetchone()[0] if connection is not None else None
+            minute = int(datetime.now(timezone.utc).timestamp() // 60) if filters.get("days", 7) else None
+            token = (identity, version, _stamp(manager.worlds_path), minute)
+            if token != revision:
+                revision = token
+                snapshot = build_board(manager.home, **filters)
+                content = {k: v for k, v in snapshot.items() if k != "generated_at"}
+                if content != previous:
+                    previous = content
+                    yield snapshot
+            stop.wait(interval)
 
 
 def _metadata(value) -> dict:
@@ -43,6 +82,56 @@ def _memory(row, project: str, session: str | None) -> dict:
     text = " ".join((_TAG.split(content, 1)[0].strip() or content).split())
     return {"id": f"memory:{row['id']}", "project": project, "session": session,
             "kind": row["kind"] or "memory", "created_at": row["created_at"], "text": text[:280]}
+
+
+def _file_activity(database: Path, sessions: list[dict]) -> dict[str, list]:
+    """Rank files once per main session, including its direct subagents.
+
+    An attempted operation is not evidence that a file changed. Only recognised
+    completion hooks count as reads or edits. Keep the remaining hooks visible.
+    """
+    results = {}
+    for start in range(0, len(sessions), 200):
+        ids = [s["run_id"] for s in sessions[start:start + 200]]
+        marks = ",".join("?" for _ in ids)
+        sql = f"""
+            WITH runs AS (
+                SELECT id, id AS owner, project_id, 0 AS child FROM agent_runs WHERE id IN ({marks})
+                UNION ALL
+                SELECT c.id, p.id, p.project_id, 1 FROM agent_runs c
+                JOIN agent_runs p ON c.parent_run_id=p.id AND c.project_id=p.project_id
+                WHERE p.id IN ({marks})
+            ), events AS (
+                SELECT r.owner, r.child, i.id, i.uri, i.label, a.occurred_at, a.status,
+                       lower(replace(replace(replace(a.event, '.', ''), '_', ''), '-', '')) AS hook,
+                       lower(replace(a.tool, '_', '')) AS tool
+                FROM runs r JOIN activity_actions a ON a.run_id=r.id AND a.project_id=r.project_id
+                JOIN action_items x ON x.action_id=a.id AND x.relation='affected'
+                JOIN activity_items i ON i.id=x.item_id AND i.project_id=r.project_id AND i.kind='file'
+            ), classified AS (
+                SELECT *, CASE
+                    WHEN status='failed' OR hook='posttoolusefailure' THEN 'failed'
+                    WHEN status!='completed' THEN 'other'
+                    WHEN hook='afterfileedit' THEN 'edit'
+                    WHEN hook NOT IN ('posttooluse','aftertool','toolexecuteafter') THEN 'other'
+                    WHEN tool IN ('read','readfile','readmanyfiles','viewfile') THEN 'read'
+                    WHEN tool IN ('edit','multiedit','write','writefile','editfile','applypatch',
+                                  'replace','notebookedit','createfile') THEN 'edit'
+                    ELSE 'other' END AS category
+                FROM events
+            ), ranked AS (
+                SELECT owner, id, uri, label, count(*) AS touches, max(occurred_at) AS latest,
+                       sum(category='read') AS reads, sum(category='edit') AS edits,
+                       sum(category='failed') AS failed, sum(category='other') AS other,
+                       sum(child) AS subagent_touches,
+                       row_number() OVER (PARTITION BY owner ORDER BY count(*) DESC, max(occurred_at) DESC, id) AS pos
+                FROM classified GROUP BY owner, id
+            )
+            SELECT * FROM ranked WHERE pos <= 8 ORDER BY owner, pos
+        """
+        for row in _rows(database, sql, tuple(ids + ids)):
+            results.setdefault(row["owner"], []).append(row)
+    return results
 
 
 def build_board(home: str | Path | None = None, *, project: str | None = None, days: int | None = 7,
@@ -93,23 +182,25 @@ def build_board(home: str | Path | None = None, *, project: str | None = None, d
             break
 
     memories, files = [], {}
+    activity = _file_activity(database, sessions)
     for session in sessions:
         links.append({"source": f"project:{session['project']}", "target": session["id"]})
         transcript = session.pop("transcript")
         if transcript:
             source = f"{session['agent']}:{transcript}"
             earliest = _rows(database, "SELECT d.title, d.content FROM diary_provenance p JOIN diary d ON d.id=p.diary_id "
-                             "WHERE p.source_ref=? ORDER BY d.occurred_at LIMIT 6", (source,))
+                             "WHERE d.world_id=? AND p.source_ref=? ORDER BY d.occurred_at LIMIT 6",
+                             (session["project"], source))
             # Skip injected instruction files such as "# AGENTS.md instructions ...".
             titles = [_title(activity_label(dict(row))) for row in earliest]
             session["title"] = next((title for title in titles if title and not title.startswith(("#", "<"))), "")
             # Every "<source>#..." reference, as an index range: '$' is the character after '#'.
-            # world_id IN (...) lets SQLite use the (world_id, source_ref) index instead of scanning.
-            span = (source + "#", source + "$")
-            within = "p.world_id IN (SELECT id FROM worlds) AND p.source_ref >= ? AND p.source_ref < ?"
+            # Transcript paths can be reused across projects. Keep the indexed lookup scoped.
+            span = (session["project"], source + "#", source + "$")
+            within = "p.world_id=? AND p.source_ref >= ? AND p.source_ref < ?"
             found = _rows(database, "SELECT DISTINCT s.id, s.content, s.created_at, "
                           "json_extract(s.metadata, '$.memory_kind') AS kind FROM provenance p "
-                          f"JOIN shards s ON s.id=p.shard_id WHERE {within} "
+                          f"JOIN shards s ON s.id=p.shard_id AND s.world_id=p.world_id WHERE {within} "
                           "ORDER BY s.created_at DESC LIMIT 40", span)
             kept = [row for row in found if not (hide_noise and is_noise(row["content"]))][:MEMORIES_PER_SESSION]
             counted = _rows(database, f"SELECT COUNT(DISTINCT shard_id) FROM provenance p WHERE {within}", span)
@@ -117,10 +208,7 @@ def build_board(home: str | Path | None = None, *, project: str | None = None, d
             for row in kept:
                 memories.append(_memory(row, session["project"], session["id"]))
                 links.append({"source": session["id"], "target": f"memory:{row['id']}"})
-        for row in _rows(database, "SELECT i.id, i.uri, i.label, COUNT(*) AS touches FROM activity_actions a "
-                         "JOIN action_items x ON x.action_id=a.id JOIN activity_items i ON i.id=x.item_id "
-                         "WHERE a.run_id=? AND i.kind='file' GROUP BY i.id ORDER BY touches DESC LIMIT 8",
-                         (session["run_id"],)):
+        for row in activity.get(session["run_id"], []):
             uri = str(row["uri"])
             base = session["cwd"] or str(by_id.get(session["project"], {}).get("root") or "")
             path = uri if PureWindowsPath(uri).is_absolute() or not base else str(PureWindowsPath(base) / uri)
@@ -128,7 +216,11 @@ def build_board(home: str | Path | None = None, *, project: str | None = None, d
             entry = files.setdefault(key, {"id": key, "project": session["project"], "label": row["label"],
                                            "uri": uri, "path": path, "touches": 0})
             entry["touches"] += row["touches"]
-            links.append({"source": session["id"], "target": key})
+            counts = {k: row[k] for k in ("reads", "edits", "failed", "other", "subagent_touches")}
+            for name, count in counts.items():
+                entry[name] = entry.get(name, 0) + count
+            entry["latest"] = max(entry.get("latest", ""), row["latest"])
+            links.append({"source": session["id"], "target": key, "latest": row["latest"], **counts})
         session.pop("cwd")
 
     shown = {session["project"] for session in sessions} | ({project} if project else set())
