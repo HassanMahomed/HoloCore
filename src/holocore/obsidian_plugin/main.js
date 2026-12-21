@@ -555,12 +555,13 @@ function globeGrid(frequency) {
   }
   const unit = v => v.map(n => n / Math.hypot(...v));
   const near = (a, b) => Math.hypot(...a.map((n, i) => n - b[i])) < 2.01;
-  const cells = [], corners = [], segments = [];
+  const cells = [], corners = [], segments = [], panels = [];
   const ids = new Map(), sides = new Map();
   function triangle(a, b, c) {
     const center = unit(cells[a].map((n, i) => n + cells[b][i] + cells[c][i]));
     const id = corners.push(center) - 1;
     for (const [u, v] of [[a,b], [b,c], [c,a]]) {
+      (panels[u] ||= []).push(id);
       const key = Math.min(u,v) + ':' + Math.max(u,v);
       if (sides.has(key)) segments.push([sides.get(key), id]);
       else sides.set(key, id);
@@ -586,7 +587,80 @@ function globeGrid(frequency) {
       }
     }
   }
-  return { cells, corners, segments };
+  // Order the corners in each cell's tangent plane before insetting them.
+  const tiles = panels.map((ids, i) => {
+    const axis = cells[i];
+    const u = perpendicular(axis);
+    const v = cross(axis,u);
+    const angle = k => Math.atan2(dot(v,corners[k]),dot(u,corners[k]));
+    return ids.sort((a,b) => angle(a)-angle(b)).map(k =>
+      unit(axis.map((n,j) => 0.12*n + 0.88*corners[k][j])));
+  });
+  return { cells, corners, segments, tiles };
+}
+
+function dot(a,b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
+
+function cross(a,b) {
+  return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+}
+
+function perpendicular(axis) {
+  const v = cross(axis, Math.abs(axis[2]) < 0.88 ? [0,0,1] : [0,1,0]);
+  const norm = Math.hypot(...v) || 1;
+  return v.map(n => n/norm);
+}
+
+// Bend in world space so orbiting reveals the depth of each route. Cache
+// projected samples on camera changes, then reuse them on animation frames.
+function traceRoute(edge, project, steps) {
+  const { a, b, phase } = edge;
+  const delta = b.xyz.map((n,i) => n - a.xyz[i]);
+  const distance = Math.hypot(...delta);
+  const axis = delta.map(n => n/(distance || 1));
+  const u = perpendicular(axis), v = cross(axis,u);
+  const sign = phase < 0.5 ? -1 : 1;
+  const bend = sign * Math.min(0.23, distance*(0.17 + 0.11*Math.sin(phase*TURN)**2));
+  const points = [];
+  let length = 0;
+  for (let k=0; k<=steps; k++) {
+    const t = k/steps, wave = 4*t*(1-t)*bend;
+    const p = project(a.xyz.map((n,i) => n + t*delta[i] +
+      wave*(u[i] + v[i]*(0.26 + 0.38*Math.sin(TURN*t+phase*TURN)))));
+    // A route pointing almost down the camera axis would otherwise fold
+    // back through its own mouth. Limit its deviation in screen space.
+    const mx = a.x + (b.x-a.x)*t, my = a.y + (b.y-a.y)*t;
+    const deviation = Math.hypot(p.x-mx,p.y-my);
+    const limit = Math.hypot(b.x-a.x,b.y-a.y)*0.32;
+    const ratio = limit / Math.max(0.001, Math.hypot(limit, deviation));
+    p.x = mx + (p.x-mx)*ratio;
+    p.y = my + (p.y-my)*ratio;
+    const prev = points[k-1];
+    if (prev) length += Math.hypot(p.x-prev.x, p.y-prev.y);
+    points.push({ x:p.x, y:p.y, distance:length });
+  }
+  // Resample by distance so a particle never stalls on a foreshortened bend.
+  let j = 1;
+  const path = points.map((_,i) => {
+    const d = length*i/steps;
+    while (j<steps && points[j].distance<d) j++;
+    const p = points[j-1], q = points[j];
+    const f = (d-p.distance)/(q.distance-p.distance || 1);
+    return { x:p.x+(q.x-p.x)*f, y:p.y+(q.y-p.y)*f };
+  });
+  for (const [i,p] of path.entries()) {
+    const m = path[i-1] || p, n = path[i+1] || p;
+    const l = Math.hypot(n.x-m.x, n.y-m.y) || 1;
+    p.dx = (n.x-m.x)/l;
+    p.dy = (n.y-m.y)/l;
+  }
+  return { path, length };
+}
+
+function along(path,t) {
+  const at = t*(path.length-1);
+  const i = Math.floor(at), p = path[i], q = path[i+1] || p;
+  return { x:p.x+(q.x-p.x)*(at-i), y:p.y+(q.y-p.y)*(at-i) };
 }
 
 function linkPhase(key) {
@@ -717,9 +791,21 @@ class ActivityMap {
       // Retain in-flight markers, including across unrelated snapshot updates.
       const flashes = compare ? (prior?.flashes || []).filter(f => this.elapsed - f.start < 2.5) : [];
       if (changed && this.motion) {
-        flashes.push({ start: this.elapsed, color: failure ? '#ff8679' : '#ffce79' });
+        flashes.push({ start: this.elapsed, color: failure ? '#ff8679' : '#ffce79', duration: 1.65 });
       }
       this.edges.push({ a, b, link, changed, key, phase: linkPhase(key), flashes: flashes.slice(-4) });
+    }
+    // Pair simultaneous changes from a single snapshot. Keep the two
+    // stages in order even if a second update arrives during transit.
+    const incoming = new Map(this.edges.filter(e => e.b.type === 'sessions').map(e => [e.b,e]));
+    for (const edge of this.edges) {
+      const parent = incoming.get(edge.a);
+      if (!parent) continue;
+      edge.phase = (parent.phase + 0.5) % 1;
+      if (!this.motion || !parent.changed || !edge.changed) continue;
+      parent.flashes.at(-1).duration = 0.95;
+      edge.flashes.at(-1).start += 0.95;
+      edge.flashes.at(-1).duration = 1.15;
     }
   }
 
@@ -1165,27 +1251,16 @@ class ActivityMap {
       gradient.addColorStop(0, a.color);
       gradient.addColorStop(1, link.failed ? '#ff8679' : b.color);
       ctx.strokeStyle = gradient;
-      // Faint strands converge at the same two endpoints as the recorded
-      // edge. Keep the straight path clear for moving direction markers.
-      if (this.dust && !dim && this.connections.length < 180) {
-        const dx = b.x-a.x, dy = b.y-a.y;
-        const strands = this.connections.length < 65 ? 8 : 3;
-        ctx.globalAlpha = 0.17;
-        ctx.lineWidth = 0.59;
-        ctx.beginPath();
-        for (let k = 1; k <= strands; k++) {
-          const f = (k % 2 ? 1 : -1)*(0.034 + 0.023*k);
-          ctx.moveTo(a.x,a.y);
-          ctx.quadraticCurveTo(a.x + dx*0.44 - dy*f, a.y + dy*0.44 + dx*f, b.x,b.y);
-        }
-        ctx.stroke();
-      }
+      const steps = this.connections.length > 150 ? 20 : 48;
+      Object.assign(edge, traceRoute(edge, p => this.project(p), steps));
+      edge.bridge = this.dust && this.connections.length <= 100 && edge.length > 104
+        && (a.type === 'projects' || this.selected || edge.phase < 0.23);
+      if (this.dust && !dim && this.connections.length <= 150) this.drawBridge(ctx,edge);
       ctx.globalAlpha = dim ? 0.055 : this.selected ? 0.85 : 0.62;
       ctx.lineWidth = link.edits ? 1.65 : a.type === 'projects' ? 1.1 : 0.85;
       if (link.reads && !link.edits) ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
+      for (const p of edge.path) ctx.lineTo(p.x,p.y);
       ctx.stroke();
       ctx.setLineDash([]);
       if (!dim) this.trails.push(edge);
@@ -1287,41 +1362,91 @@ class ActivityMap {
     }
   }
 
+  drawBridge(ctx, edge) {
+    const { path, length, bridge, phase } = edge;
+    if (length < 32) return;
+    const reach = Math.min(19, length*0.105);
+    const steps = path.length-1;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineWidth = 0.7;
+    // Two intertwined filaments on a pinched tube. Rings are cross-sections
+    // along the tangent, with a wider mouth at either end of a long link.
+    const strands = bridge ? 12 : 2;
+    for (let k=0; k<strands; k++) {
+      ctx.globalAlpha = k<2 ? 0.56 : 0.16;
+      ctx.beginPath();
+      for (let i=0; i<=steps; i++) {
+        const t = i/steps, p = path[i];
+        const r = reach*(bridge ? 0.29 + Math.pow(2*t-1,4) : 0.46*Math.sin(t*Math.PI));
+        const theta = TURN*(phase + (k%2)/2 + Math.floor(k/2)/strands + t*(bridge ? 1.35 : 1.08));
+        const u = r*Math.cos(theta), v = 0.32*r*Math.sin(theta);
+        ctx.lineTo(p.x - p.dy*u + p.dx*v, p.y + p.dx*u + p.dy*v);
+      }
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    for (let i=0; i<=steps; i+=bridge ? 2 : 4) {
+      const t = i/steps, p = path[i];
+      if (bridge) {
+        const r = reach*(0.29 + Math.pow(2*t-1,4));
+        ctx.moveTo(p.x + p.dx*r*0.32,p.y + p.dy*r*0.32);
+        ctx.ellipse(p.x,p.y,r*0.32,r,Math.atan2(p.dy,p.dx),0,TURN);
+      } else {
+        const r = reach*0.46*Math.sin(t*Math.PI);
+        const theta = TURN*(phase + t*1.08);
+        const x = r*(0.32*p.dx*Math.sin(theta) - p.dy*Math.cos(theta));
+        const y = r*(0.32*p.dy*Math.sin(theta) + p.dx*Math.cos(theta));
+        ctx.moveTo(p.x-x,p.y-y);
+        ctx.lineTo(p.x+x,p.y+y);
+      }
+    }
+    ctx.globalAlpha = bridge ? 0.29 : 0.39;
+    ctx.stroke();
+    ctx.restore();
+  }
+
   drawNetwork(ctx) {
     if (!this.dust) return;
-    const { corners, segments } = this.globe;
-    const projected = corners.map(p => this.project(p));
+    const { cells, tiles } = this.globe;
     const radius = this.unit / Math.sqrt(1 - 1 / (3.8*3.8));
     const x = this.w/2 + this.panX, y = this.h/2 + this.panY;
     ctx.save();
-    const rim = ctx.createRadialGradient(x,y,0,x,y,radius*1.06);
-    rim.addColorStop(0, '#04132110');
-    rim.addColorStop(0.72, '#15405b24');
-    rim.addColorStop(0.91, '#2c8da844');
-    rim.addColorStop(0.942, '#75ebff66');
-    rim.addColorStop(0.945, '#379ace22');
+    const rim = ctx.createRadialGradient(x,y,0,x,y,radius*1.1);
+    rim.addColorStop(0, '#04132108');
+    rim.addColorStop(0.68, '#15395410');
+    rim.addColorStop(0.86, '#2c8da83a');
+    rim.addColorStop(0.908, '#75ebff80');
+    rim.addColorStop(0.912, '#379ace22');
     rim.addColorStop(1, '#23597200');
     ctx.fillStyle = rim;
-    ctx.fillRect(x-radius*1.06, y-radius*1.06, radius*2.12, radius*2.12);
-    for (const front of [false, true]) {
-      ctx.beginPath();
-      for (const [i,j] of segments) {
-        const a = projected[i], b = projected[j];
-        if (((a.depth+b.depth)/2 > 1/3.8) !== front) continue;
-        ctx.moveTo(a.x,a.y);
-        ctx.lineTo(b.x,b.y);
+    ctx.fillRect(x-radius*1.1, y-radius*1.1, radius*2.2, radius*2.2);
+    const random = skyRandom(3161);
+    const front = new Path2D(), back = new Path2D(), glass = new Path2D();
+    for (const [i, tile] of tiles.entries()) {
+      const p = this.project(cells[i]);
+      const near = p.depth > 1/3.8;
+      const light = random();
+      const contour = near ? front : back;
+      const fill = near && light > 0.74;
+      for (const [j,corner] of tile.entries()) {
+        const q = this.project(corner);
+        const op = j ? 'lineTo' : 'moveTo';
+        contour[op](q.x,q.y);
+        if (fill) glass[op](q.x,q.y);
       }
-      ctx.lineWidth = front ? 0.83 : 0.58;
-      ctx.strokeStyle = front ? '#80daff75' : '#6799e532';
-      ctx.stroke();
+      contour.closePath();
+      if (fill) glass.closePath();
+      if (near && light > 0.87) this.star(ctx,p.x,p.y,0.89,'#7deafe');
     }
-    for (const p of projected) {
-      const front = p.depth > 1/3.8;
-      ctx.fillStyle = front ? '#c8f3ffb5' : '#8aabdd66';
-      ctx.beginPath();
-      ctx.arc(p.x,p.y,front ? 1.23 : 0.78,0,TURN);
-      ctx.fill();
-    }
+    ctx.fillStyle = '#3ecbff0c';
+    ctx.fill(glass);
+    ctx.lineWidth = 0.5;
+    ctx.strokeStyle = '#637fcc2f';
+    ctx.stroke(back);
+    ctx.lineWidth = 0.75;
+    ctx.strokeStyle = '#71cfe95c';
+    ctx.stroke(front);
     ctx.restore();
   }
 
@@ -1331,6 +1456,23 @@ class ActivityMap {
     const opacity = node.dim ? 0.13 : 1;
     const turn = time * 0.022 + index * 1.73 + this.yaw;
     const tilt = this.pitch - 0.33;
+    if (this.dust && this.worlds.length <= 8) {
+      ctx.save();
+      ctx.translate(x,y);
+      for (let i=0; i<3; i++) {
+        ctx.rotate(Math.PI/3 + turn*0.45);
+        const angle = time*(0.75 + i*0.13) + i*2.4;
+        ctx.globalAlpha = opacity*0.46;
+        ctx.strokeStyle = i === 1 ? '#8feeff' : color;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.ellipse(0,0,r*1.78,r*0.52,0,0,TURN);
+        ctx.stroke();
+        ctx.globalAlpha = opacity;
+        this.star(ctx, Math.cos(angle)*r*1.78, Math.sin(angle)*r*0.52, 1.7, '#fff2c7');
+      }
+      ctx.restore();
+    }
     const count = this.worlds.length > 8 ? 24 : 72;
     const random = skyRandom(9707+index*22);
     const web = new Path2D();
@@ -1367,33 +1509,31 @@ class ActivityMap {
     let fresh = false;
     for (const flash of flashes) {
       const age = time - flash.start;
-      if (age < 0 || age >= 2.5) continue;
+      if (age < 0 || age >= flash.duration + 0.85) continue;
       fresh = true;
-      this.drawParticle(ctx, edge, Math.min(1, age / 1.65), flash.color,
-        Math.min(1, (2.5-age)/0.85), age);
+      this.drawParticle(ctx, edge, Math.min(1, age / flash.duration), flash.color,
+        Math.min(1, (flash.duration+0.85-age)/0.85), age-flash.duration);
     }
     if (fresh || !this.flow) return;
     // Stagger a bounded number of direction markers, even on large maps.
     // New activity always gets priority over the looping connection guides.
     const groups = Math.ceil(this.trails.length/40);
-    const cycle = time/3.6 + phase;
+    const cycle = time/4.4 + phase;
     if (Math.floor(cycle)%groups !== index%groups) return;
-    const t = (cycle%1)*1.18;
+    const t = (cycle%1)*(this.selected || this.trails.length < 4 ? 1.1 : 2);
     if (t > 1) return;
     this.drawParticle(ctx, edge, t, link.failed ? '#ff8679' : edge.b.color,
       Math.min(0.95, 7*t, 7*(1-t)));
   }
 
-  drawParticle(ctx, { a, b }, t, color, alpha, age = null) {
-    const fresh = age !== null;
-    const dx = b.x-a.x, dy = b.y-a.y;
-    const length = Math.hypot(dx,dy);
+  drawParticle(ctx, { a, b, path, length, bridge }, t, color, alpha, arrival = null) {
+    const fresh = arrival !== null;
     if (length < 4) return;
-    const x = a.x+dx*t, y = a.y+dy*t;
+    const { x, y } = along(path,t);
     const tail = Math.max(0, t-Math.min(0.39, 65/length));
     ctx.globalAlpha = alpha;
     if (tail < t) {
-      const tx = a.x+dx*tail, ty = a.y+dy*tail;
+      const { x:tx, y:ty } = along(path,tail);
       const fade = ctx.createLinearGradient(tx,ty,x,y);
       fade.addColorStop(0,color+'00');
       fade.addColorStop(0.76,color);
@@ -1401,14 +1541,26 @@ class ActivityMap {
       ctx.strokeStyle = fade;
       ctx.lineWidth = fresh ? 3.2 : 1.9;
       ctx.beginPath();
-      ctx.moveTo(tx,ty); ctx.lineTo(x,y); ctx.stroke();
+      ctx.moveTo(tx,ty);
+      for (let i=Math.floor(tail*(path.length-1))+1; i<t*(path.length-1); i++) {
+        ctx.lineTo(path[i].x,path[i].y);
+      }
+      ctx.lineTo(x,y);
+      ctx.stroke();
     }
-    this.star(ctx,x,y,fresh ? 4.6 : 2.9,color);
-    if (fresh && age > 1.65) {
+    this.star(ctx,x,y,fresh ? 5.1 : 3.3,color);
+    if (bridge || fresh) {
+      // Synchronized light on the two ends of this connection only.
+      const energy = Math.sin(t*Math.PI)**6;
+      for (const p of [a,b]) {
+        this.glow(ctx,p.x,p.y,Math.max(22,p.r*1.65),color,energy*(fresh ? 0.95 : 0.46));
+      }
+    }
+    if (fresh && arrival > 0) {
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.7;
       ctx.beginPath();
-      ctx.arc(b.x,b.y,b.r + 19*(age-1.65),0,TURN);
+      ctx.arc(b.x,b.y,b.r + 19*arrival,0,TURN);
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
