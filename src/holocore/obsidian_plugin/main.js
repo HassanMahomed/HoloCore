@@ -1055,7 +1055,9 @@ vec4 place(vec2 px, float depth) {
   return vec4(px.x/u_res.x*2. - 1., 1. - px.y/u_res.y*2., clamp(-depth/8., -.99, .99), 1.);
 }
 `;
-const CORNER = 'vec2 corner() { return vec2(gl_VertexID & 1, gl_VertexID >> 1)*2. - 1.; }\n';
+// Instanced shapes take their corners from a real per-vertex buffer: with only per-instance data,
+// Electron 34 (the Obsidian 1.8.10 installer) lost the graphics context on the first draw.
+const CORNER = 'layout(location=4) in vec2 a_corner;\nvec2 corner() { return a_corner; }\n';
 const FULLSCREEN = `out vec2 v_uv;
 void main() { vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1); v_uv = c; gl_Position = vec4(c*2. - 1., 0., 1.); }`;
 
@@ -1486,6 +1488,12 @@ class Batch {
       if (instanced) gl.vertexAttribDivisor(i, 1);
       return offset + size;
     }, 0);
+    if (instanced) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(4);
+      gl.vertexAttribPointer(4, 2, gl.FLOAT, false, 0, 0);
+    }
     gl.bindVertexArray(null);
   }
 
