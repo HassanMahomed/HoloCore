@@ -196,6 +196,8 @@ def test_capture_hook_end_to_end_is_incremental_without_duplicate_ingestion(
         "reason": "no-new-bytes",
     }
 
-    state = json.loads((world / ".holocore/capture-state.json").read_text(encoding="utf-8"))
+    # The transcript cursor lives in the Home, not inside the project folder.
+    assert not (world / ".holocore" / "capture-state.json").exists()
+    state = json.loads((config.state_dir / "capture-state.json").read_text(encoding="utf-8"))
     key = CaptureStateStore.key("codex", transcript)
     assert state[key]["offset"] == transcript.stat().st_size

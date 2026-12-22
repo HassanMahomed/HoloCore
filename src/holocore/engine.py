@@ -13,6 +13,7 @@ from .layout import integration_status, world_paths
 from .llm import provider_from_config
 from .memory_pipeline import MemoryExtraction, MemoryRefinementPipeline
 from .models import Result
+from .policy import PrivacyPolicy
 from .router import Router
 
 
@@ -174,13 +175,23 @@ class HoloCoreEngine:
         key = (query, world)
         if key in self._cache:
             return self._cache[key]
-        atlas_ready = False
+        atlas = None
         if not self._inbox_synced and self.router.config.home:
-            atlas_ready = bool(self.sync_inbox().get("atlas"))
-        if not atlas_ready:
-            self.ensure_atlas()
-        self._cache[key] = self.router.search(query, world)
+            atlas = self.sync_inbox().get("atlas")
+        atlas = atlas or self.ensure_atlas()
+        fresh = bool(atlas.get("fresh"))
+        self._cache[key] = self.router.search(query, world, atlas_status={"state": "fresh" if fresh else "stale", "fresh": fresh})
         return self._cache[key]
+    def context(self, query: str, max_chars: int = 1600) -> dict:
+        """Use the active project and recheck sources even in a long-running MCP session."""
+        from .context_pack import build_context
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Provide a question for the context pack.")
+        if type(max_chars) is not int or not 256 <= max_chars <= 12000:
+            raise ValueError("max_chars must be an integer from 256 to 12000.")
+        self._cache.pop((query, None), None)
+        return build_context(self.search(query), self.router.world_id, max_chars)
+
     def status(self) -> dict:
         required = tuple(
             path for path in (
@@ -196,12 +207,20 @@ class HoloCoreEngine:
         from .local_models import LocalModelManager
         manager = LocalModelManager(self.router.config.home or self.router.config.state_dir)
         local_model = manager.status(self.router.config.llm)
-        return {"world": str(self.root), "world_id": self.router.world_id, "readiness": readiness, "paths": self.paths(), "integrations": integration_status(self.root), "archive": self.router.archive.health(), "atlas": self.router.atlas.freshness(), "memories": memories, "animus": memories, "local_model": local_model}
+        value = {"world": str(self.root), "world_id": self.router.world_id, "readiness": readiness, "paths": self.paths(), "integrations": integration_status(self.root), "archive": self.router.archive.health(), "atlas": self.router.atlas.freshness(), "memories": memories, "animus": memories, "local_model": local_model}
+        if self.router.config.home is not None:
+            from .chat_homes import pending_question
+            question = pending_question(self.router.config.home, self.root)
+            if question:
+                value["ask_user"] = question
+        return value
     def refresh(self) -> dict:
         graph = self.router.atlas.refresh(); self._cache.clear()
         html = self._write_atlas_views()[0]
         report = self.router.atlas.write_report()
         communities = self.router.atlas.write_community_knowledge()
+        from .file_index import write_file_index
+        write_file_index(self.root, self.router.config)
         return {
             "path": str(self.router.atlas.graph_path), "html": str(html), "report": str(report),
             "community_knowledge": communities, "nodes": len(graph.get("nodes", [])),
@@ -218,13 +237,51 @@ class HoloCoreEngine:
             shard = self.router.memories.ingest(content, world=self.router.world_id, sector=sector, source_ref=str(path))
             added += int(not shard.deduplicated); deduplicated += int(shard.deduplicated)
         return {"added": added, "deduplicated": deduplicated}
+    def _privacy(self) -> PrivacyPolicy:
+        return PrivacyPolicy.from_config((self.router.config.llm or {}).get("privacy"))
+
+    def scan_secrets(self) -> dict:
+        """Count stored items that still contain a credential shape. Reports only; removes nothing."""
+        policy, world = self._privacy(), self.router.world_id
+
+        def leaks(text: str) -> bool:
+            return policy.redact(text) != text
+
+        try:
+            memory_ids = [shard.id for shard in self.router.memories.shards(world=world) if leaks(shard.content)]
+            diary = sum(leaks(f"{entry.title}\n{entry.content}") for entry in self.router.memories.timeline(world=world, limit=100000))
+        except KeyError:  # This project has no Memories scope yet.
+            memory_ids, diary = [], 0
+        chats = 0
+        folder = self.router.config.raw_chats_path
+        for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+            try:
+                chats += leaks(path.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
+        return {"memories": len(memory_ids), "memory_ids": memory_ids[:20], "timeline_entries": diary,
+                "chat_history_files": chats, "total": len(memory_ids) + diary + chats}
+
+    def embed_memories(self, limit: int | None = None) -> dict:
+        """Store embeddings for memories that lack one. Does nothing without an embedding provider."""
+        retriever = self.router.retriever
+        if retriever.embedder is None:
+            return {"embedded": 0, "provider_configured": False}
+        try:
+            return {"embedded": retriever.embed_missing(world=self.router.world_id, limit=limit), "provider_configured": True, "model": retriever.model}
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+            # Saving a memory must not fail because the embedding provider is down; a later search or
+            # `holocore memory-embed` catches up.
+            return {"embedded": 0, "provider_configured": True, "model": retriever.model, "error": type(exc).__name__}
+
     def remember(self, content: str, sector: str = "general", source: str = "") -> dict:
         self.router.ensure_memory_scope()
+        content = self._privacy().redact(content)
         # A memory's record is keyed by (source, chunk_index), so a fixed chunk_index made each new
         # detail from a source replace the last. Deriving it from the content keeps every detail and
         # the source unchanged, and the same detail from the same source is still a duplicate.
         chunk = int(hashlib.sha256(content.encode("utf-8")).hexdigest()[:12], 16)
-        shard = self.router.memories.ingest(content, world=self.router.world_id, sector=sector, source_ref=source or "manual", chunk_index=chunk); self._cache.clear(); return {"id": shard.id, "created": shard.action == "inserted", "deduplicated": shard.action in {"deduplicated", "unchanged"}, "action": shard.action}
+        shard = self.router.memories.ingest(content, world=self.router.world_id, sector=sector, source_ref=source or "manual", chunk_index=chunk); self._cache.clear(); self.embed_memories(limit=64); return {"id": shard.id, "created": shard.action == "inserted", "deduplicated": shard.action in {"deduplicated", "unchanged"}, "action": shard.action}
     def _promote_extraction(self, extraction, source: str) -> dict:
         useful = bool(extraction.decisions or extraction.facts or len(extraction.summary.strip()) >= 40)
         if not useful:
@@ -382,6 +439,9 @@ class HoloCoreEngine:
     def ingest_chat(self, messages: list[dict[str, str]], *, sector: str = "conversations", source: str = "chat", custom_instructions: str = "") -> dict:
         self.router.ensure_memory_scope()
         settings = self.router.config.llm or {}
+        # Redact before anything is written: the raw audit, memories, timeline and promoted note all derive from this.
+        messages = self._privacy().redact_messages(messages)
         result = MemoryRefinementPipeline(self.router.memories, self.router.config.raw_chats_path, provider_from_config(settings)).refine(messages, world=self.router.world_id, sector=sector, source_ref=source, instructions=custom_instructions or str(settings.get("custom_instructions", "")))
         promotion = self._promote_extraction(result.extraction, source)
+        self.embed_memories(limit=256)
         self._cache.clear(); return {"raw_chat": str(result.audit_path), "shard_ids": [item.id for item in result.shards], "extracted": result.extraction.__dict__, "archive_entry": promotion}

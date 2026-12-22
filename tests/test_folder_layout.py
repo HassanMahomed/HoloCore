@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from holocore.folder_layout import HomeLayout, LayoutMigrationError, migrate_home
+from holocore.folder_layout import HomeLayout, LayoutMigrationError, ensure_legacy_aliases, migrate_home
 
 
 def _legacy_home(root: Path) -> Path:
@@ -50,3 +50,22 @@ def test_migration_refuses_to_merge_conflicting_layouts(tmp_path: Path) -> None:
         migrate_home(home, apply=True)
     assert (home / "Archive" / "Worlds" / "demo" / "note.md").is_file()
 
+
+def test_registering_again_keeps_an_old_map_from_the_legacy_layout(tmp_path: Path) -> None:
+    storage = tmp_path / "Home" / "Projects" / "demo"
+    (storage / "Atlas").mkdir(parents=True)
+    (storage / "Atlas" / "graph.json").write_text("old map", encoding="utf-8")
+    (storage / "CodeMap").mkdir()
+    ensure_legacy_aliases(tmp_path / "Home", project_storage=storage)
+    assert (storage / "CodeMap" / "graph.json").read_text(encoding="utf-8") == "old map"
+    assert (storage / "Atlas" / "graph.json").read_text(encoding="utf-8") == "old map"
+
+
+def test_a_legacy_map_beside_a_filled_code_map_is_left_for_the_user(tmp_path: Path) -> None:
+    storage = tmp_path / "Home" / "Projects" / "demo"
+    (storage / "Atlas").mkdir(parents=True)
+    (storage / "CodeMap").mkdir()
+    (storage / "CodeMap" / "graph.json").write_text("new map", encoding="utf-8")
+    with pytest.raises(LayoutMigrationError, match="not a matching alias"):
+        ensure_legacy_aliases(tmp_path / "Home", project_storage=storage)
+    assert (storage / "CodeMap" / "graph.json").read_text(encoding="utf-8") == "new map"

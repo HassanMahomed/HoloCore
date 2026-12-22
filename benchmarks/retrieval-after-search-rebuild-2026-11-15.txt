@@ -1,0 +1,36 @@
+HoloCore retrieval after the v1.2 search rebuild (full-text indexes, relevance-filtered router)
+Command: holocore eval-retrieval   (corpus: tests/fixtures/retrieval)
+Machine: Windows 11, Python 3.14.2, SQLite 3.50.4, no embedding provider
+Compare with retrieval-baseline-2026-11-15.txt
+
+Corpus: 40 memories, 15 notes, 27 queries
+
+                          before    after
+Memories   recall@1        0.370    0.741
+           recall@3        0.481    0.852
+           MRR             0.420    0.790
+Knowledge  recall@1        0.619    0.714
+           recall@3        0.810    0.810
+           MRR             0.698    0.762
+Router     answered        0.111    0.852
+           expected memory 0.000    0.852
+           payload (chars)   227      410   average per query
+
+By category after the rebuild (recall@3, Memories and Knowledge alike):
+  keyword 1.00, question 1.00, inflection 1.00, arabic 1.00, paraphrase 0.00
+
+Still missed: q18, q19, q20, q21. These are the paraphrase queries, which share no words with their
+answers. They need an embedding provider. Stored embeddings and hybrid ranking are implemented and
+covered by tests with a toy embedder, but have not been measured with a real embedding model.
+
+Latency on this corpus was not a useful comparison (sub-millisecond to a few milliseconds either way,
+and run-to-run variation on this machine was larger than the differences).
+
+Scale (python benchmarks/scale_search.py 1000 10000), old and new code run back to back
+Worst-case synthetic corpus: 42-word vocabulary, so every query word appears in about half of all memories.
+                    ingest per memory    search p50    search p95
+  1,000   before         1.71 ms            6.4 ms        8.6 ms
+          after          2.01 ms            2.0 ms        2.6 ms
+  10,000  before         2.16 ms           71.5 ms      104.5 ms
+          after          2.78 ms           35.4 ms       43.4 ms
+Ingest is about 20-30% slower per memory (the index is updated on every write); search is 2-3x faster.

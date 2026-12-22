@@ -184,7 +184,9 @@ def test_schema_v1_migrates_with_backup_journal_and_preserved_data(tmp_path):
     animus = MemoryStore(database)
 
     assert animus.migration_report["from_version"] == 1
-    assert [item["version"] for item in animus.migration_report["applied"]] == [2, 3, 4]
+    # Memories stored before the search index existed are indexed by the migration.
+    assert [hit.id for hit in animus.search("retained", world="legacy")] == ["s1"]
+    assert [item["version"] for item in animus.migration_report["applied"]] == [2, 3, 4, 5, 6]
     backup = Path(animus.migration_report["backup"])
     assert backup.is_file()
     with sqlite3.connect(backup) as db:
@@ -193,7 +195,7 @@ def test_schema_v1_migrates_with_backup_journal_and_preserved_data(tmp_path):
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT version FROM schema_info").fetchone()[0] == SCHEMA_VERSION
         assert db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-        assert [row[0] for row in db.execute("SELECT version FROM schema_migrations ORDER BY version")] == [2, 3, 4]
+        assert [row[0] for row in db.execute("SELECT version FROM schema_migrations ORDER BY version")] == [2, 3, 4, 5, 6]
         assert db.execute("SELECT content FROM shards").fetchone()[0] == "retained"
 
 

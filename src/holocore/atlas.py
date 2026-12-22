@@ -216,7 +216,7 @@ class Atlas:
     def refresh(self) -> dict[str, Any]:
         previous = self._read(missing_ok=True)
         old_files = previous.get("graph", {}).get("files", {}) if previous else {}
-        current = self._snapshot()
+        current = self._snapshot(old_files)
         records: dict[str, dict[str, Any]] = {}
         reused = extracted = 0
         for relative, info in current.items():
@@ -290,7 +290,7 @@ class Atlas:
             return {"state": "missing", "fresh": False, "checked_at": checked, "changed": [], "deleted": []}
         graph = self._read()
         saved = graph.get("graph", {}).get("files", {})
-        current = self._snapshot()
+        current = self._snapshot(saved)
         changed = sorted(path for path, info in current.items() if path not in saved or saved[path].get("content_hash") != info["content_hash"])
         deleted = sorted(set(saved) - set(current))
         state = "fresh" if not changed and not deleted else "stale"
@@ -633,7 +633,18 @@ class Atlas:
             target.write_text(payload, encoding="utf-8")
         return target
 
-    def _snapshot(self) -> dict[str, dict[str, Any]]:
+    @staticmethod
+    def _file_info(path: Path, known: Mapping[str, Any] | None) -> dict[str, Any]:
+        """Size, modified time and content hash; an unchanged size and time reuse the known hash unread."""
+        stat = path.stat()
+        if known and known.get("size") == stat.st_size and known.get("mtime_ns") == stat.st_mtime_ns and known.get("content_hash"):
+            digest = str(known["content_hash"])
+        else:
+            digest = content_hash(path.read_bytes())
+        return {"content_hash": digest, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+    def _snapshot(self, known: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
+        known = known or {}
         result: dict[str, dict[str, Any]] = {}
         if not self.root.is_dir():
             return result
@@ -642,26 +653,20 @@ class Atlas:
             try:
                 if path.resolve() == output:
                     continue
-                raw, stat = path.read_bytes(), path.stat()
                 relative = path.relative_to(self.root).as_posix()
+                result[relative] = self._file_info(path, known.get(relative))
             except (OSError, ValueError):
                 continue
-            result[relative] = {"content_hash": content_hash(raw), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
         for name, knowledge_root in self.knowledge_roots.items():
             for folder in (knowledge_root / "wiki", knowledge_root / "system"):
                 if not folder.is_dir():
                     continue
                 for path in sorted(folder.rglob("*.md")):
                     try:
-                        raw, stat = path.read_bytes(), path.stat()
                         relative = f".knowledge/{name}/{path.relative_to(knowledge_root).as_posix()}"
+                        result[relative] = self._file_info(path, known.get(relative))
                     except (OSError, ValueError):
                         continue
-                    result[relative] = {
-                        "content_hash": content_hash(raw),
-                        "size": stat.st_size,
-                        "mtime_ns": stat.st_mtime_ns,
-                    }
         return dict(sorted(result.items()))
 
     def _files(self) -> Iterator[Path]:

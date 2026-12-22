@@ -159,6 +159,14 @@ function Invoke-HoloCoreRollback {
     if (-not (Test-Path -LiteralPath $previousExe) -or -not (Test-Path -LiteralPath $previousSetup)) {
         throw "No complete HoloCore rollback pair is available."
     }
+    # A newer release may have upgraded the Memories database past what the previous one reads.
+    # The current release knows how to undo its own changes, so it runs before the swap.
+    $previousVersion = (& $previousExe --version 2>$null | Select-Object -Last 1)
+    $supportsDowngrade = (& $exePath --help 2>$null | Select-String -SimpleMatch "memory-downgrade")
+    if ($previousVersion -and $supportsDowngrade) {
+        & $exePath memory-downgrade --for-version $previousVersion --apply
+        if ($LASTEXITCODE -ne 0) { throw "Rollback stopped: the Memories database could not be made readable by $previousVersion. Nothing was changed." }
+    }
     $currentExe = "$exePath.rollback-current"
     $currentSetup = "$setupExePath.rollback-current"
     Move-Item -LiteralPath $exePath -Destination $currentExe -Force

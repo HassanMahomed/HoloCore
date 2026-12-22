@@ -12,7 +12,7 @@ from .archive_promote import promote_sources
 from .archive_source import sync_archive_source
 from .config import Config
 from .engine import HoloCoreEngine
-from .home import HomeManager
+from .home import HomeError, HomeManager
 from .layout import format_paths, world_paths
 from .lifecycle import installation_check, sync_all, uninstall_tool, update_install
 from .memories import MemoryStore
@@ -117,6 +117,13 @@ def _format_status(value: dict) -> str:
     codex = value["integrations"]["codex"]
     model = value["local_model"]
     model_text = model["mode"] if not model.get("model") else f"{model['mode']} · {model['model']}"
+    secrets = value.get("stored_secrets")
+    secrets_text = "" if secrets is None else (
+        "\n\nStored secrets:  none found" if not secrets["total"] else
+        f"\n\nStored secrets:  {secrets['memories']} memories, {secrets['timeline_entries']} timeline entries and "
+        f"{secrets['chat_history_files']} chat history files contain something shaped like a credential.\n"
+        "                 Nothing was removed. Run `holocore --json doctor` for memory ids, then forget the ones you want gone."
+    )
     return f"""HoloCore {'is ready' if ready else 'needs attention'}.
 
 Project:         {value['world']}
@@ -129,7 +136,7 @@ AI connections
   Claude Code: {'connected' if claude['connected'] else claude['detail']} · capture {'on' if claude['capture'] else 'off'} · {claude['slash_commands']} slash commands · {claude['skills']} skills
   Codex:       {'connected' if codex['connected'] else codex['detail']} · capture {'on' if codex['capture'] else 'off'} · {codex['skills']} skills
 
-Run `holocore paths` for every location or `holocore connect` to repair AI connections."""
+Run `holocore paths` for every location or `holocore connect` to repair AI connections.""" + secrets_text
 
 
 def _open_folder(path: Path) -> None:
@@ -206,11 +213,17 @@ def main() -> int:
     board.add_argument("--days", type=int, default=7, help="Sessions active in the last N days (0 = all time)")
     board.add_argument("--limit", type=int, default=30, help="Most recent sessions to include")
     board.add_argument("--show-noise", action="store_true", help="Include short or mechanical memory fragments")
+    board.add_argument("--watch", action="store_true", help="Stream changed board snapshots as UTF-8 JSON lines")
+    board.add_argument("--stop-on-eof", action="store_true", help=argparse.SUPPRESS)
     obsidian_plugin = sub.add_parser("obsidian-plugin", help="Install or remove the HoloCore board plugin in Obsidian vaults")
     plugin_sub = obsidian_plugin.add_subparsers(dest="plugin_command", required=True)
     plugin_sub.add_parser("vaults", help="List Obsidian vaults on this computer and whether the plugin is installed")
     plugin_sub.add_parser("install", help="Install the plugin into a vault").add_argument("--vault", required=True)
     plugin_sub.add_parser("uninstall", help="Remove the plugin from a vault").add_argument("--vault", required=True)
+    project = sub.add_parser("project", help="Answer HoloCore's question about making a folder a project")
+    project_sub = project.add_subparsers(dest="project_command", required=True)
+    project_sub.add_parser("add", help="Make a folder a HoloCore project (nothing is written inside it)").add_argument("path")
+    project_sub.add_parser("decline", help="Don't make this folder a project, and don't ask again").add_argument("path")
     watch = sub.add_parser("watch", help="Automatically refresh every World and the Obsidian vault")
     watch.add_argument("--home", help="Shared HoloCore Home directory")
     watch.add_argument("--interval", type=float, default=30.0, help="Polling interval in seconds (default: 30)")
@@ -250,6 +263,9 @@ def main() -> int:
     cleanup = sub.add_parser("cleanup", help="Safely remove legacy HoloCore files from this project")
     cleanup.add_argument("--apply", action="store_true", help="Actually remove verified legacy artifacts")
     search = sub.add_parser("search"); search.add_argument("query"); search.add_argument("--world")
+    context = sub.add_parser("context", help="Collect a compact, cited brief for the active project.")
+    context.add_argument("query")
+    context.add_argument("--max-chars", type=int, default=1600, help="Evidence budget including citations (256–12000).")
     research = sub.add_parser("research", help="Build a scoped research evidence brief"); research.add_argument("question"); research.add_argument("--sector")
     architecture = sub.add_parser("architecture", help="Build a scoped architecture evidence brief"); architecture.add_argument("question"); architecture.add_argument("--sector")
     sub.add_parser("code-map-refresh", aliases=["atlas-refresh"], help="Refresh the project Code Map")
@@ -335,6 +351,14 @@ def main() -> int:
     sub.add_parser("activity-status", help="Show Agent Activity Ledger counts")
     capture_command = sub.add_parser("capture-hook", help=argparse.SUPPRESS); capture_command.add_argument("--client", choices=("claude", "codex", "cursor", "gemini", "opencode"), required=True)
     sub.add_parser("mcp", help=argparse.SUPPRESS)
+    downgrade = sub.add_parser("memory-downgrade", help="Make the Memories database readable by an older HoloCore before rolling back")
+    target = downgrade.add_mutually_exclusive_group(required=True)
+    target.add_argument("--to", type=int, dest="to_schema", help="Memories schema version to return to")
+    target.add_argument("--for-version", dest="for_version", help="HoloCore release you are rolling back to, e.g. 1.1.0")
+    downgrade.add_argument("--apply", action="store_true", help="Make the change; without it, only show what would change")
+    sub.add_parser("memory-embed", help="Store embeddings for memories that do not have one yet (needs an embedding provider)")
+    eval_retrieval = sub.add_parser("eval-retrieval", help="Score search quality and speed against a fixed benchmark corpus")
+    eval_retrieval.add_argument("--corpus", default="tests/fixtures/retrieval", help="Folder holding corpus.json and golden.json")
     args = parser.parse_args()
     compatibility_commands = {
         "atlas-refresh": "code-map-refresh", "atlas-html": "code-map-html", "atlas-view": "code-map-view",
@@ -368,6 +392,32 @@ def main() -> int:
     if args.command == "mcp":
         from .mcp_server import main as mcp_main
         return mcp_main()
+    if args.command == "memory-downgrade":
+        # Must not build the engine: opening the store would migrate the database straight back up.
+        from .memories import downgrade_database, schema_for_release
+        schema = args.to_schema if args.to_schema is not None else schema_for_release(args.for_version)
+        try:
+            value = downgrade_database(Config.load(root=root).memory_path, schema, apply=args.apply)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if args.json:
+            print(json.dumps(value, indent=2))
+        elif not value.get("removes") or value.get("reason"):
+            print(f"Nothing to change: {value.get('reason', 'already compatible')} (schema {value.get('from_version', '-')}).")
+        else:
+            verb = "Removed" if value["changed"] else "Would remove"
+            print(f"Memories schema {value['from_version']} -> {value['to_version']}. {verb} rebuildable search data only:")
+            print("\n".join(f"  - {item}" for item in value["removes"]))
+            print(f"Backup: {value['backup']}" if value["changed"] else "Run again with --apply to make the change. Memories themselves are not touched.")
+        return 0
+    if args.command == "eval-retrieval":
+        from .retrieval_eval import format_report, run as run_eval
+        corpus = Path(args.corpus) if Path(args.corpus).is_absolute() else root / args.corpus
+        if not (corpus / "corpus.json").is_file():
+            parser.error(f"no benchmark corpus at {corpus}; pass --corpus <folder>")
+        value = run_eval(corpus)
+        print(json.dumps(value, indent=2, ensure_ascii=False) if args.json else format_report(value))
+        return 0
     if args.command == "models":
         from .local_models import LocalModelManager
         config = Config.load(root=root)
@@ -489,9 +539,28 @@ def main() -> int:
         print(json.dumps(value, indent=2, default=str) if args.json else f"Obsidian vault written to {value['path']}")
         return 0
     if args.command == "board":
-        from .board import build_board
-        value = build_board(args.home, project=args.project, days=args.days or None, limit=args.limit,
-                            hide_noise=not args.show_noise)
+        from .board import build_board, stream_board
+        options = dict(project=args.project, days=args.days or None, limit=args.limit, hide_noise=not args.show_noise)
+        if args.watch:
+            from threading import Event, Thread
+            stop = Event()
+            if args.stop_on_eof:
+                # Obsidian owns the pipe. EOF also covers a crash of the parent process.
+                def wait_for_close():
+                    try:
+                        while os.read(0, 1):
+                            pass
+                    finally:
+                        stop.set()
+                Thread(target=wait_for_close, daemon=True).start()
+            try:
+                for value in stream_board(args.home, stop=stop, **options):
+                    sys.stdout.buffer.write((json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8"))
+                    sys.stdout.buffer.flush()
+            except (BrokenPipeError, KeyboardInterrupt):
+                stop.set()
+            return 0
+        value = build_board(args.home, **options)
         # Always UTF-8: the Obsidian plugin decodes it so, and a Windows pipe defaults to the ANSI code page.
         sys.stdout.flush()
         sys.stdout.buffer.write((json.dumps(value, ensure_ascii=False, default=str) + "\n").encode("utf-8"))
@@ -508,6 +577,16 @@ def main() -> int:
                 value = obsidian_plugin.uninstall_plugin(args.vault)
         except obsidian_plugin.PluginError as exc:
             print(f"HoloCore Obsidian plugin: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(value, indent=2, default=str))
+        return 0
+    if args.command == "project":
+        from .chat_homes import decline_project, make_project
+        home = HomeManager().home
+        try:
+            value = (make_project if args.project_command == "add" else decline_project)(home, Path(args.path))
+        except (HomeError, NotADirectoryError) as exc:
+            print(f"HoloCore: {exc}", file=sys.stderr)
             return 1
         print(json.dumps(value, indent=2, default=str))
         return 0
@@ -609,8 +688,15 @@ def main() -> int:
     if args.command == "setup": value = engine.setup(git=args.git, platforms=_selected_platforms(args.platform, args.yes or args.json), home=_selected_home(args.home))
     elif args.command == "init": value = engine.initialize(git=not args.no_git, platforms=_selected_platforms(args.platform, args.yes or args.json), home=_selected_home(args.home))
     elif args.command == "connect": value = engine.connect(platforms=_selected_platforms(args.platform, args.yes or args.json), home=_selected_home(args.home))
-    elif args.command in {"status", "doctor"}: value = engine.status()
+    elif args.command == "status": value = engine.status()
+    elif args.command == "doctor": value = {**engine.status(), "stored_secrets": engine.scan_secrets()}
     elif args.command == "search": value = [r.__dict__ for r in engine.search(args.query, args.world)]
+    elif args.command == "context":
+        try:
+            value = engine.context(args.query, args.max_chars)
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif args.command == "memory-embed": value = engine.embed_memories()
     elif args.command in {"research", "architecture"}:
         from .guided_workflows import run_guided_workflow
         value = run_guided_workflow(root, kind=args.command, question=args.question, sector=args.sector)

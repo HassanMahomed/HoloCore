@@ -364,8 +364,8 @@ class DesktopControlCentre:
     def _build_projects(self, page) -> None:
         bar = self.toolbar(page)
         self.button(bar, "Open selected project", self.open_selected_project, primary=True).pack(side="left")
-        self.button(bar, "Choose another folder…", self.choose_project).pack(side="left", padx=8)
-        ttk.Label(bar, text="Register new projects and connect AI tools with HoloCore Setup.", style="Muted.TLabel").pack(side="left", padx=8)
+        self.button(bar, "Make a folder a project…", self.make_project).pack(side="left", padx=8)
+        self.button(bar, "Browse another folder…", self.choose_project).pack(side="left")
         frame, self.project_table = self.table(page, (("name", "Project", 230), ("notes", "Knowledge notes", 120),
                                                       ("memories", "Memories", 100), ("last", "Last activity", 150),
                                                       ("folder", "Project folder", 420)), height=16)
@@ -618,6 +618,20 @@ class DesktopControlCentre:
         folder = filedialog.askdirectory(parent=self.window, title="Choose project folder")
         if folder:
             self.switch(folder)
+
+    def make_project(self) -> None:
+        folder = filedialog.askdirectory(parent=self.window, title="Choose a folder to make a HoloCore project")
+        if folder:
+            self.run(f"Registering {Path(folder).name} and building its Code Map…",
+                     lambda: self.service.make_project(folder), self.project_made)
+
+    def project_made(self, report: dict) -> None:
+        text = (f"{report['world']['name']} is now a HoloCore project. Its maps, chats and memories live in your "
+                "HoloCore Home; nothing was written inside the folder.")
+        if "error" in report.get("code_map", {}):
+            text += "\n\nThe Code Map couldn't be built yet. It's built the next time an AI tool works there."
+        messagebox.showinfo("Project registered", text, parent=self.window)
+        self.refresh()
 
     def switch(self, root) -> None:
         if self.busy:

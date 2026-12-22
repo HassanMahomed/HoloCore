@@ -379,9 +379,13 @@ def _merge_cursor_hook(target: Path, event: str, created: list[Path], updated: l
     args = "capture-hook --client cursor" if getattr(sys, "frozen", False) else "-m holocore.capture_hook --client cursor"
     command = f'"{executable}" {args}' if " " in executable else f"{executable} {args}"
     hook = {"command": command, "timeout": 15}
-    if hook in entries:
+    # Replace hooks written by other HoloCore builds (a dev checkout, an older exe) so each
+    # event runs exactly one HoloCore, and never a build that may migrate the Home differently.
+    others = [item for item in entries if not (isinstance(item, dict) and (
+        "holocore.capture_hook" in str(item.get("command", "")) or "capture-hook --client" in str(item.get("command", ""))))]
+    if entries == [*others, hook]:
         skipped.append(target); return
-    entries.append(hook)
+    entries[:] = [*others, hook]
     target.write_text(json.dumps(data, indent=2), encoding="utf-8")
     (updated if existed else created).append(target)
 

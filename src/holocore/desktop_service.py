@@ -28,6 +28,7 @@ from .home_backup import (
     schedule_status,
 )
 from .install import inspect_client_connections
+from .chat_homes import make_project
 from .storage import storage_status
 
 CONFIGURATION_LABELS = {"connected": "Configured", "needs-connection": "Not configured",
@@ -290,3 +291,8 @@ class DesktopService:
 
     def stop_backup_schedule(self) -> dict:
         return disable_schedule(self._home())
+
+    # Registering projects ----------------------------------------------------------
+    def make_project(self, folder: str | Path) -> dict:
+        """Register a folder as a project and build its Code Map; nothing is written inside the folder."""
+        return make_project(self._home(), folder)

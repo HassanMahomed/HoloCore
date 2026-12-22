@@ -100,6 +100,15 @@ def _world_id(value: str) -> str:
     return world_id
 
 
+WORLD_KINDS = ("project", "workspace", "topic")
+
+
+def world_kind(record: Mapping[str, Any]) -> str:
+    """Registry records written before kinds existed are projects."""
+    kind = record.get("kind")
+    return kind if kind in WORLD_KINDS else "project"
+
+
 def _path_key(path: Path) -> str:
     return os.path.normcase(str(path.resolve()))
 
@@ -154,6 +163,10 @@ class HomeManager:
     def code_map(self, storage: str | Path) -> Path:
         from .folder_layout import HomeLayout
         return HomeLayout(self.home).code_map(storage)
+
+    def storage_container(self, kind: str = "project") -> Path:
+        """Projects, document Workspaces and chat Topics each get their own folder."""
+        return {"project": self.projects, "workspace": self.home / "Workspaces", "topic": self.home / "Topics"}[kind]
 
     @property
     def projects(self) -> Path:
@@ -368,8 +381,16 @@ Open the `Knowledge` folder as one Obsidian vault. Obsidian is optional.
         *,
         name: str | None = None,
         import_archive: bool = True,
+        kind: str = "project",
     ) -> dict[str, Any]:
-        """Atomically register a project and optionally import its Markdown."""
+        """Atomically register a project and optionally import its Markdown.
+
+        ``kind`` is "project" (code or work folder), "workspace" (a folder of
+        documents an agent worked on) or "topic" (general chats on one subject).
+        Workspaces and topics are stored apart and never get a Code Map or Inbox.
+        """
+        if kind not in WORLD_KINDS:
+            raise ValueError(f"unknown World kind {kind!r}")
         root = _absolute(project_root)
         if not root.is_dir():
             raise NotADirectoryError(str(root))
@@ -401,8 +422,9 @@ Open the `Knowledge` folder as one Obsidian vault. Obsidian is optional.
                 "project folder names must be unique within a HoloCore Home"
             )
 
+        container = self.storage_container(kind)
         if existing is None:
-            world_storage = self.projects / world_id
+            world_storage = container / world_id
             record = {
                 "id": world_id,
                 "name": display_name,
@@ -412,12 +434,14 @@ Open the `Knowledge` folder as one Obsidian vault. Obsidian is optional.
                 "updated_at": now,
                 "app_version": self.app_version,
             }
+            if kind != "project":
+                record["kind"] = kind
             worlds.append(record)
         else:
             record = existing
             old_id = str(record.get("id", ""))
             old_storage = Path(str(record.get("storage") or self.projects / old_id))
-            new_storage = self.projects / world_id
+            new_storage = container / world_id
             if old_id != world_id or old_storage != new_storage:
                 if old_storage.exists() and new_storage.exists() and old_storage.resolve() != new_storage.resolve():
                     raise HomeError(
@@ -445,6 +469,8 @@ Open the `Knowledge` folder as one Obsidian vault. Obsidian is optional.
                 "storage": str(new_storage),
                 "app_version": self.app_version,
             }
+            if kind != "project":
+                expected["kind"] = kind
             updated = any(record.get(key) != value for key, value in expected.items())
             if updated:
                 record.update(expected)
@@ -469,14 +495,13 @@ Open the `Knowledge` folder as one Obsidian vault. Obsidian is optional.
             world_archive.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(runtime_archive), str(world_archive))
         Archive(world_archive).init_vault(scoped=True)
-        for folder in (
-            self.code_map(world_storage),
-            world_storage / "Runtime",
-            world_storage / "Inbox",
-            self.memories / ("ChatHistory" if self.memories.name == "Memories" else "raw-chats") / str(record["id"]),
-        ):
+        chat_history = self.memories / ("ChatHistory" if self.memories.name == "Memories" else "raw-chats") / str(record["id"])
+        folders = [world_storage / "Runtime", chat_history]
+        if kind == "project":
+            folders += [self.code_map(world_storage), world_storage / "Inbox"]
+        for folder in folders:
             folder.mkdir(parents=True, exist_ok=True)
-        if self.code_map(world_storage).name == "CodeMap":
+        if kind == "project" and self.code_map(world_storage).name == "CodeMap":
             from .folder_layout import ensure_legacy_aliases
             ensure_legacy_aliases(self.home, project_storage=world_storage)
         world_config = {
@@ -492,6 +517,8 @@ Open the `Knowledge` folder as one Obsidian vault. Obsidian is optional.
             "atlas_graph": str(self.code_map(world_storage) / "graph.json"),
             "llm": {"provider": "local"},
         }
+        if kind != "project":
+            world_config["kind"] = kind
         _atomic_write(world_storage / "world.json", _json_bytes(world_config))
         self._refresh_home_index()
 

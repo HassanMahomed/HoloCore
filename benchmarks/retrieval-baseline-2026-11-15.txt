@@ -1,0 +1,27 @@
+HoloCore retrieval baseline, v1.1.0 code, before the v1.2 search rebuild
+Command: holocore eval-retrieval   (corpus: tests/fixtures/retrieval)
+Machine: Windows 11, Python 3.14.2, SQLite 3.50.4, no embedding provider
+
+Corpus: 40 memories, 15 notes, 27 queries
+
+Memories   recall@1 0.370  recall@3 0.481  MRR 0.420  p50 0.51 ms  p95 0.99 ms  (27 queries)
+           by category: arabic 1.00, inflection 0.33, keyword 1.00, paraphrase 0.00, question 0.20
+           missed: q08, q09, q10, q11, q12, q13, q14, q15, q18, q19, q20, q21, q22, q24
+Knowledge  recall@1 0.619  recall@3 0.810  MRR 0.698  p50 9.87 ms  p95 11.08 ms  (21 queries)
+           by category: arabic 1.00, inflection 1.00, keyword 1.00, paraphrase 0.00, question 1.00
+           missed: q18, q19, q20, q21
+Router     answered 0.111  expected memory returned 0.000  p50 71.95 ms  p95 91.42 ms  (27 queries)
+           missed: q01, q02, q03, q04, q05, q06, q07, q08, q11, q12, q14, q15, q16, q17, q18, q19, q20, q21, q22, q23, q24, q25, q26, q27
+
+Reading the numbers
+- Memory search fails natural-language questions (0.20): common words outscore the one relevant memory.
+- The router answers 3 of 27 queries. With a fresh Code Map it skips Knowledge unless the query contains
+  a trigger word, and skips Memories unless it contains a history word; when it does consult Memories it
+  keeps a single hit.
+- Paraphrase queries (no shared words) are 0.00 everywhere; only stored embeddings can move these.
+- Latencies here are for a 40-memory corpus; growth is below.
+
+Scale (python benchmarks/scale_search.py 1000 10000), memory store only
+   1000 memories  ingest     1.4 s ( 1.40 ms each)  search p50      3.6 ms  p95      6.7 ms
+  10000 memories  ingest    14.2 s ( 1.42 ms each)  search p50     31.0 ms  p95     55.2 ms
+Search time grows in step with the number of memories (every row is scanned per query).

@@ -101,7 +101,13 @@ def ensure_legacy_aliases(home: str | Path, *, project_storage: str | Path | Non
                (root / "Memories" / "raw-chats", root / "Memories" / "ChatHistory")]
     if project_storage:
         storage = Path(project_storage)
-        aliases.append((storage / "Atlas", storage / "CodeMap"))
+        legacy, current = storage / "Atlas", storage / "CodeMap"
+        # A project first registered under the old layout, removed, then registered again still has
+        # its old map in Atlas. Move it into the new, still empty CodeMap rather than refusing.
+        if legacy.is_dir() and not _is_alias(legacy) and current.is_dir() and not any(current.iterdir()):
+            current.rmdir()
+            legacy.rename(current)
+        aliases.append((legacy, current))
     for alias, target in aliases:
         if target.exists():
             _junction(alias, target)

@@ -153,6 +153,18 @@ holocore handoffs create <run-id> --title "Continue release work"
 holocore handoffs list --status open
 ```
 
+### Development preview
+
+The [Obsidian Board](docs/obsidian-board.md) shows project activity in a 3D network shaped by file and memory nodes. **Flow** animates recorded connections between projects, sessions, memories and files. **Live** highlights incoming changes in gold and failures in coral. Switch off Flow to see only new activity. Choose a time period, filter reads, edits or failures, and select a star to inspect or copy its connections. For a local stream of JSON snapshots, run `holocore board --watch --days 7`.
+
+![HoloCore Board 3D star map with sample activity](docs/assets/obsidian-star-map.png)
+
+Run `holocore context "Why did we choose SQLite?" --max-chars 1600` in a project, or call the MCP tool `holocore_context` with `root`, `query` and optional `max_chars`. The brief uses one routed search. It interleaves Knowledge, Memories and Code Map matches, removes repeated excerpts and includes source references. The character budget covers the evidence and citations. Warnings and counts are reported separately. The default is 1,600 characters and the allowed range is 256 to 12,000.
+
+Check `status` for `no_evidence` or `budget_too_small`. Inspect original sources before acting on a decision. This preview does not resolve contradictions or determine which decision supersedes another.
+
+### Local Console
+
 The Console brings chat history, memories, verified knowledge, the code map,
 agent activity, affected items, storage locations, and commands into one local
 view. Knowledge edits are validated; captured conversations remain immutable.

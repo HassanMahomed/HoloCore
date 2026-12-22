@@ -10,10 +10,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+
+from .text_search import FTS_TOKENIZER, coverage, match_expression
 
 
 SKIP_DIRS = frozenset(
@@ -22,7 +26,6 @@ SKIP_DIRS = frozenset(
 PROTECTED_WRITE_DIRS = SKIP_DIRS
 REQUIRED_FRONTMATTER = ("type", "date", "tags", "ai-first")
 WIKILINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
-TOKEN_RE = re.compile(r"[\w-]+", re.UNICODE)
 
 
 class ArchiveError(ValueError):
@@ -136,8 +139,11 @@ class Archive:
         max_files: int = 10_000,
         max_file_bytes: int = 200_000,
         read_cap: int = 20_000,
+        index_path: str | os.PathLike[str] | None = None,
     ) -> None:
         self.vault = Path(vault).expanduser().resolve()
+        # Where the rebuildable search index is kept. Without a path it is rebuilt in memory per search.
+        self.index_path = Path(index_path) if index_path else None
         self.max_files = max(1, int(max_files))
         self.max_file_bytes = max(1, int(max_file_bytes))
         self.read_cap = max(1, int(read_cap))
@@ -255,46 +261,91 @@ class Archive:
         except (OSError, UnicodeError):
             return None
 
-    def search(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
-        """Return at most 20 ranked lexical matches from a bounded scan."""
-        terms = [token.casefold() for token in TOKEN_RE.findall(query) if len(token) > 1]
-        if not terms:
-            return []
-        limit = max(1, min(int(limit), 20))
-        matches: list[tuple[float, str, dict[str, Any]]] = []
+    def _sync_index(self, db: sqlite3.Connection) -> None:
+        """Bring the search index in line with the vault, reading only new or changed notes."""
+        db.execute("CREATE TABLE IF NOT EXISTS notes(path TEXT PRIMARY KEY, mtime_ns INTEGER, size INTEGER, provenance TEXT, ai_first INTEGER)")
+        db.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS sections USING fts5(path UNINDEXED, title, heading, body, tokenize='{FTS_TOKENIZER}')")
+        indexed = {row[0]: (row[1], row[2]) for row in db.execute("SELECT path, mtime_ns, size FROM notes")}
         notes, _ = self._notes()
+        current: set[str] = set()
         for path in notes:
-            text = self._read_text(path, self.max_file_bytes)
-            if not text:
-                continue
-            low, title = text.casefold(), path.stem.casefold()
-            score = sum(low.count(term) + 5 * title.count(term) for term in terms)
-            if not score:
+            try:
+                stat = path.stat()
+            except OSError:
                 continue
             rel = path.relative_to(self.vault).as_posix()
-            metadata = _parse_frontmatter(_split_frontmatter(text)[0])
-            first = min((low.find(term) for term in terms if term in low), default=0)
-            snippet = re.sub(r"\s+", " ", text[max(0, first - 80) : first + 240]).strip()
-            matches.append(
-                (
-                    -float(score),
-                    rel.casefold(),
-                    {
-                        "source_id": self.source_id,
-                        "source_term": self.source_term,
-                        "record_kind": "Archive Entry",
-                        "record_id": rel,
-                        "source_ref": rel,
-                        "path": rel,
-                        "title": path.stem,
-                        "snippet": snippet,
-                        "provenance": metadata.get("provenance", metadata.get("source")),
-                        "ai_first": metadata.get("ai-first") is True,
-                    },
-                )
+            current.add(rel)
+            if indexed.get(rel) == (stat.st_mtime_ns, stat.st_size):
+                continue
+            db.execute("DELETE FROM sections WHERE path=?", (rel,))
+            text = self._read_text(path, self.max_file_bytes) or ""
+            frontmatter, body, _ = _split_frontmatter(text)
+            metadata = _parse_frontmatter(frontmatter)
+            heading, lines = "", []
+            for line in [*body.splitlines(), "# "]:  # The sentinel heading flushes the last section.
+                match = re.match(r"^#{1,6}\s*(.*)$", line)
+                if match is None:
+                    lines.append(line)
+                    continue
+                section = re.sub(r"\s+", " ", " ".join(lines)).strip()
+                if section or heading:
+                    db.execute("INSERT INTO sections(path, title, heading, body) VALUES(?,?,?,?)", (rel, path.stem, heading, section))
+                heading, lines = match.group(1).strip(), []
+            db.execute(
+                "INSERT OR REPLACE INTO notes VALUES(?,?,?,?,?)",
+                (rel, stat.st_mtime_ns, stat.st_size,
+                 json.dumps(metadata.get("provenance", metadata.get("source")), ensure_ascii=False, default=str),
+                 int(metadata.get("ai-first") is True)),
             )
-        matches.sort(key=lambda item: (item[0], item[1]))
-        return [item[2] for item in matches[:limit]]
+        for rel in set(indexed) - current:
+            db.execute("DELETE FROM sections WHERE path=?", (rel,))
+            db.execute("DELETE FROM notes WHERE path=?", (rel,))
+        db.commit()
+
+    def search(self, query: str, limit: int = 10, *, extra_terms: list[str] | None = None) -> list[dict[str, Any]]:
+        """Return at most 20 notes ranked by relevance, each with its best-matching section.
+
+        ``extra_terms`` widen the match (for example Code Map names) without counting towards
+        ``coverage``, the share of the query's own terms found in the returned section.
+        """
+        expression = match_expression(query, extra_terms)
+        if not expression:
+            return []
+        limit = max(1, min(int(limit), 20))
+        if self.index_path is not None:
+            self.index_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.index_path or ":memory:", timeout=30)) as db:
+            self._sync_index(db)
+            rows = db.execute(
+                # Title matches count most, then headings, then body text.
+                "SELECT s.path, s.title, s.heading, s.body, snippet(sections, 3, '', '', ' … ', 48), "
+                "-bm25(sections, 0.0, 8.0, 4.0, 1.0), n.provenance, n.ai_first "
+                "FROM sections s JOIN notes n ON n.path=s.path WHERE sections MATCH ? "
+                "ORDER BY bm25(sections, 0.0, 8.0, 4.0, 1.0), s.path LIMIT ?",
+                (expression, limit * 8),
+            ).fetchall()
+        hits: dict[str, dict[str, Any]] = {}
+        for rel, title, heading, body, excerpt, score, provenance, ai_first in rows:
+            if rel in hits:
+                continue  # Rows are ranked, so the first row for a note is its best section.
+            hits[rel] = {
+                "source_id": self.source_id,
+                "source_term": self.source_term,
+                "record_kind": "Archive Entry",
+                "record_id": rel,
+                "source_ref": rel,
+                "path": rel,
+                "title": title,
+                "heading": heading,
+                "snippet": f"{heading}: {excerpt or body[:320]}" if heading else (excerpt or body[:320]),
+                "score": score,
+                "coverage": coverage(query, f"{title} {heading} {body}"),
+                "provenance": json.loads(provenance) if provenance else None,
+                "ai_first": bool(ai_first),
+            }
+            if len(hits) == limit:
+                break
+        return list(hits.values())
 
     def read(self, relative_path: str | os.PathLike[str]) -> dict[str, Any]:
         target = self._target(relative_path, must_exist=True)
@@ -549,8 +600,8 @@ def vault_health(vault: str | os.PathLike[str], **bounds: Any) -> dict[str, Any]
 class ArchiveView:
     """The active World's view inside the single HoloCore Archive."""
 
-    def __init__(self, world_vault: str | os.PathLike[str]):
-        self.world = Archive(world_vault)
+    def __init__(self, world_vault: str | os.PathLike[str], *, index_path: str | os.PathLike[str] | None = None):
+        self.world = Archive(world_vault, index_path=index_path)
         self.vault = self.world.vault
 
     def init_vault(self) -> dict[str, Any]:
@@ -561,8 +612,8 @@ class ArchiveView:
 
     init = init_vault
 
-    def search(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
-        hits = self.world.search(query, limit)
+    def search(self, query: str, limit: int = 10, *, extra_terms: list[str] | None = None) -> list[dict[str, Any]]:
+        hits = self.world.search(query, limit, extra_terms=extra_terms)
         for hit in hits:
             hit["archive_scope"] = "world"
         return hits[:limit]

@@ -72,16 +72,26 @@ def sync_all(
     manager = HomeManager(home)
     listing = manager.list_worlds()
     results: list[dict[str, Any]] = []
+    from .home import world_kind
     for world in listing["worlds"]:
         root = Path(str(world.get("root", ""))).expanduser()
+        if world_kind(world) != "project":
+            # Workspaces are the user's document folders and Topics hold only
+            # chats: never write project files into them or build a Code Map.
+            results.append({"id": world.get("id"), "root": str(root), "updated": True,
+                            "kind": world_kind(world), "files_changed": 0})
+            continue
         if not root.is_dir():
             results.append({"id": world.get("id"), "root": str(root), "updated": False, "reason": "missing-world"})
             continue
         try:
             report = bootstrap_project(root, init_git=False, home=manager.home, platforms=platforms)
             from .engine import HoloCoreEngine
+            from .file_index import write_file_index
 
-            atlas = HoloCoreEngine(root).ensure_atlas()
+            engine = HoloCoreEngine(root)
+            atlas = engine.ensure_atlas()
+            write_file_index(root, engine.router.config)
             results.append({
                 "id": report.world_id,
                 "root": str(root.resolve()),

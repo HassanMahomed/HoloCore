@@ -10,7 +10,7 @@
 | v1.0.1 | Native Windows uninstall experience | Released |
 | v1.1 | Local Control Centre, operational visibility, and durable storage/recovery foundations | Released |
 | v1.2 | Performance and efficiency first, then conversation cleanup, memory review, and context packs | Planned |
-| v1.3 | Notion selected-page sync, agent handoffs, and cross-project sharing | Planned |
+| v1.3 | Review agent work and pilot a central team Knowledge library alongside local project context | Planned |
 | v1.4 | Windows MSI packaging and managed-install lifecycle | Future consideration |
 
 ## v1.0 and v1.0.1 release status
@@ -47,11 +47,28 @@ The first v1.2 milestone is measurable performance improvement. Establish baseli
 
 - Provide compact, source-labelled packs for fixing a bug, continuing previous work, and explaining a feature or code area.
 
-The [HoloCore Board](obsidian-board.md) Obsidian plugin, a read-only flow board of projects, AI sessions, memories, and changed files, shipped in v1.1.0 and is installed per vault by Setup. v1.2 can extend it with the performance and review workflows above.
+#### Faster recall with the right evidence
 
-## v1.3 — Notion and collaborative handoffs
+- Build on the [development search benchmark](../benchmarks/retrieval-after-search-rebuild-2026-11-15.txt). Exact names and identifiers are a good fit for full-text search. For questions expressed in different words, evaluate the existing hybrid ranking with a real optional local embedding model. Compare relevance, latency, indexing cost, and memory use before choosing defaults.
+- Resolve the active project and task first. Return a short answer pack within a context budget. For each claim, include the source location, revision, applicable scope, and why it matches. Let the agent expand an individual source on demand. If evidence is weak, report the gap. If two current sources disagree, surface both.
+- Capture the reason for a decision once, alongside its scope, source, and any decision it replaces. Preserve history for “why did we change this?” while using the current decision for “what should I do now?” Reuse a pack only while its scope, permissions, and underlying revisions still match.
+- Extend the evaluation set with paraphrases, exact identifiers, superseded decisions, unrelated projects, and questions without an answer. Compare correct evidence in the first three results, incorrect answers on unanswerable questions, p95 latency, and context size on the same workload.
 
-Planned work adds an explicitly selected-page Notion connector and synchronization, plus agent handoffs that preserve decisions, affected files, tests, blockers, and next steps. Cross-project sharing will remain scoped and reviewable, with provenance and explicit conflict handling. Further efficiency work will follow measured bottlenecks.
+The [HoloCore Board](obsidian-board.md) Obsidian plugin, a read-only flow board of projects, AI sessions, memories, and changed files, shipped in v1.1.0 and is installed per vault by Setup. The 0.4.1 plugin preview adds a 3D network shaped by file and memory nodes with animated links and live activity, file event filters and a local snapshot stream. The development build also exposes compact context briefs through the CLI and MCP. Full memory review and conflict handling remain planned.
+
+## v1.3 — Review agent work and share verified Knowledge
+
+**First milestone — review work since the last visit.** In one project, group agent actions by affected file, distinguish reads from edits, and link available Git diffs. Show which revision a check covered, where attribution is uncertain, and what changed after a check passed. Let a user mark work reviewed or create a focused follow-up through the existing claimable handoff. Start with Claude Code and Codex.
+
+**Second milestone — pilot a central team library.** Multiple users connect their own HoloCore Homes to a library hosted by their team. Each user selects which library collection applies to a project. Existing Home-level Shared notes stay within that Home. Local files, conversations, personal Memories, Agent Activity, and credentials stay local by default.
+
+1. A contributor selects a reusable decision or procedure, previews the exact text and source references others would see, and submits it for review. A reviewer publishes a version with an owner, scope, and review date. Use team-readable references and omit private paths. Preserve revision history and flag concurrent edits for review.
+2. A user signs in to the team service. The service enforces collection membership and reader, contributor, and reviewer permissions before search, excerpt retrieval, or publication. For the pilot, query published team notes online using project-selected collections and approved search terms. Keep raw prompts and local context packs on the user's machine.
+3. Assemble the final pack locally. Label each result as project, personal, or team and include its source revision. A documented project exception applies only in its stated scope. Surface unresolved disagreements to the user. Offline, return local context and indicate that team Knowledge was unavailable.
+
+**Pilot acceptance.** Two users on separate machines can retrieve the same approved decision and each see their own project details. A third user outside the collection receives no title, snippet, or result count from it. After access is revoked, new requests and reused packs exclude the team content. A revised or withdrawn decision stops appearing as current. Taking the service offline still lets both users work from their local Homes.
+
+Selected-page Notion sync is deferred for consideration after the team-library pilot.
 
 ## v1.4 — Windows installer packaging (future consideration)
 

@@ -122,3 +122,23 @@ def test_read_returns_a_bounded_prefix_and_health_reports_missing_frontmatter(tm
     (archive.vault / "wiki" / "legacy.md").write_text("legacy", encoding="utf-8")
     health = archive.health()
     assert health["missing_frontmatter"]["sample"] == ["wiki/legacy.md"]
+
+
+def test_search_index_follows_note_changes(tmp_path):
+    from holocore.archive import Archive
+
+    vault = tmp_path / "vault"
+    (vault / "wiki").mkdir(parents=True)
+    note = vault / "wiki" / "queue.md"
+    note.write_text("# Queue\n\nJobs run on Redis Streams.\n", encoding="utf-8")
+    archive = Archive(vault, index_path=tmp_path / "state" / "knowledge-index.db")
+
+    assert [hit["path"] for hit in archive.search("redis streams")] == ["wiki/queue.md"]
+
+    note.write_text("# Queue\n\n## Decision\n\nJobs now run on a Postgres table with SKIP LOCKED.\n", encoding="utf-8")
+    assert archive.search("redis") == []
+    hit = archive.search("skip locked postgres")[0]
+    assert hit["heading"] == "Decision" and hit["coverage"] == 1.0
+
+    note.unlink()
+    assert archive.search("postgres") == []
