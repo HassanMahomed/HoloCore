@@ -253,7 +253,10 @@ def test_opened_project_shows_every_mapped_file_and_lists_them_in_the_home(tmp_p
     assert files["a.py"]["touches"] > 0 and not files["a.py"].get("mapped")
     assert files["b.py"]["mapped"] and files["c.md"]["path"] == str(root / "docs" / "c.md")
     assert board["mapped_files"] == {"shown": 2, "total": 2}
-    assert not any(item.get("mapped") for item in build_board(manager.home, days=None)["files"])  # Only when opened.
+    # The overview carries a spread sample of every project's files, so each project reads as a cluster.
+    overview = build_board(manager.home, days=None)
+    assert {item["label"] for item in overview["files"] if item.get("mapped")} == {"b.py", "c.md"}
+    assert overview["mapped_files"]["total"] == 2
 
     index = write_file_index(root, Config.load(storage / "world.json", root=root))
     text = index.read_text(encoding="utf-8")
@@ -278,6 +281,8 @@ def test_board_lists_every_home_grouped_by_kind_even_without_sessions(tmp_path, 
     assert [(item["name"], item["kind"], item["sessions"]) for item in board["projects"]] == [
         ("project", "project", 1), ("quiet-project", "project", 0),
         ("Reports", "workspace", 0), ("Send Mail", "topic", 0)]
+    # A sun's colour comes from when its project last had a session; a quiet one has none.
+    assert board["projects"][0]["last_activity"] and board["projects"][1]["last_activity"] is None
     assert [item["kind"] for item in board["project_choices"]] == ["project", "project", "workspace", "topic"]
     only = build_board(manager.home, project="Reports", days=7)
     assert [item["name"] for item in only["projects"]] == ["Reports"]

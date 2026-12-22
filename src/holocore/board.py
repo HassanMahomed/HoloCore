@@ -22,6 +22,8 @@ FORMAT_VERSION = 1
 MEMORIES_PER_SESSION = 4
 MEMORIES_PER_PROJECT = 3
 MAPPED_FILES_LIMIT = 500  # Untouched Code Map files shown for one opened project.
+OVERVIEW_FILES_PER_PROJECT = 120  # A spread sample per project, so the overview reads as clusters.
+_CODE_MAP_FILES: dict[str, tuple[float, list[str]]] = {}  # graph.json path -> (mtime, file sources)
 _TAG = re.compile(r"<[a-z][a-z0-9_-]*>", re.IGNORECASE)
 
 
@@ -230,6 +232,13 @@ def build_board(home: str | Path | None = None, *, project: str | None = None, d
     if project in by_id and world_kind(by_id[project]) == "project":
         mapped, mapped_total = _mapped_files(manager, by_id[project], files)
         files.update(mapped)
+    elif not project:
+        # The overview shows a sample of every project's files too, so each project is a cluster.
+        for world in by_id.values():
+            if world_kind(world) == "project":
+                mapped, total = _mapped_files(manager, world, files, OVERVIEW_FILES_PER_PROJECT, spread=True)
+                files.update(mapped)
+                mapped_total += total
 
     # Every registered home is listed, even without sessions in the window, so a
     # project can be opened before an AI app has worked in it.
@@ -245,8 +254,10 @@ def build_board(home: str | Path | None = None, *, project: str | None = None, d
             memories.append(_memory(row, owner, None))
             links.append({"source": f"project:{owner}", "target": f"memory:{row['id']}"})
 
-    counts = {row[0]: row[1] for row in _rows(database, "SELECT project_id, COUNT(*) FROM agent_runs "
-                                              "WHERE parent_run_id IS NULL GROUP BY project_id")}
+    counts, latest = {}, {}
+    for row in _rows(database, "SELECT project_id, COUNT(*), MAX(updated_at) FROM agent_runs "
+                               "WHERE parent_run_id IS NULL GROUP BY project_id"):
+        counts[row[0]], latest[row[0]] = row[1], row[2]
     projects = []
     order = {"project": 0, "workspace": 1, "topic": 2}
     sort_key = lambda item: (order[world_kind(by_id.get(item, {}))], str(by_id.get(item, {}).get("name") or item).casefold())
@@ -256,7 +267,7 @@ def build_board(home: str | Path | None = None, *, project: str | None = None, d
                          "kind": world_kind(row),
                          "root": str(row.get("root") or ""), "registered": owner in by_id,
                          "sessions": sum(1 for item in sessions if item["project"] == owner),
-                         "all_sessions": counts.get(owner, 0)})
+                         "all_sessions": counts.get(owner, 0), "last_activity": latest.get(owner)})
     return {"format": FORMAT, "version": FORMAT_VERSION, "generated_at": datetime.now(timezone.utc).isoformat(),
             "home": str(manager.home), "database_found": database.is_file(),
             "filters": {"project": project, "days": days, "limit": limit, "hide_noise": hide_noise},
@@ -268,18 +279,37 @@ def build_board(home: str | Path | None = None, *, project: str | None = None, d
             "links": links}
 
 
-def _mapped_files(manager: HomeManager, world: dict, touched: dict) -> tuple[dict, int]:
-    """Files in a project's Code Map that no shown session touched, up to MAPPED_FILES_LIMIT."""
-    root = PureWindowsPath(str(world.get("root") or ""))
-    graph = manager.code_map(Path(str(world.get("storage") or manager.projects / str(world["id"])))) / "graph.json"
+def _code_map_files(graph: Path) -> list[str]:
+    """The file sources in a Code Map, sorted; re-read only when graph.json changes."""
+    try:
+        mtime = graph.stat().st_mtime
+    except OSError:
+        return []
+    cached = _CODE_MAP_FILES.get(str(graph))
+    if cached and cached[0] == mtime:
+        return cached[1]
     try:
         nodes = json.loads(graph.read_text(encoding="utf-8")).get("nodes", [])
     except (OSError, ValueError):
+        return []
+    sources = sorted({str(node.get("source_file") or "") for node in nodes if node.get("kind") == "file"} - {""},
+                     key=str.casefold)
+    _CODE_MAP_FILES[str(graph)] = (mtime, sources)
+    return sources
+
+
+def _mapped_files(manager: HomeManager, world: dict, touched: dict, limit: int = MAPPED_FILES_LIMIT,
+                  spread: bool = False) -> tuple[dict, int]:
+    """Files in a project's Code Map that no shown session touched, up to limit.
+
+    With spread, the files are sampled evenly across the sorted list instead of taken from its start."""
+    root = PureWindowsPath(str(world.get("root") or ""))
+    graph = manager.code_map(Path(str(world.get("storage") or manager.projects / str(world["id"])))) / "graph.json"
+    sources = _code_map_files(graph)
+    if not sources:
         return {}, 0
     seen = {os.path.normcase(str(item["path"])) for item in touched.values()}
     found = {}
-    sources = sorted({str(node.get("source_file") or "") for node in nodes if node.get("kind") == "file"} - {""},
-                     key=str.casefold)
     for source in sources:
         path = str(root / source) if not PureWindowsPath(source).is_absolute() else source
         if os.path.normcase(path) in seen:
@@ -287,4 +317,7 @@ def _mapped_files(manager: HomeManager, world: dict, touched: dict) -> tuple[dic
         key = f"file:map:{world['id']}:{source}"
         found[key] = {"id": key, "project": str(world["id"]), "label": PureWindowsPath(source).name, "uri": source,
                       "path": path, "touches": 0, "mapped": True}
-    return dict(list(found.items())[:MAPPED_FILES_LIMIT]), len(found)
+    items = list(found.items())
+    if spread and len(items) > limit:
+        items = [items[i*len(items)//limit] for i in range(limit)]
+    return dict(items[:limit]), len(found)
